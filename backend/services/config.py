@@ -20,6 +20,12 @@ from backend.services.sign_task_event_presets import (
 )
 from backend.utils.storage import is_writable_dir
 from backend.utils.timezone import utcnow_naive
+from tg_signer_contracts.ai import (
+    AI_INTERFACES,
+    DEFAULT_API_TYPE,
+    APIType,
+    normalize_ai_config,
+)
 
 settings = get_settings()
 
@@ -322,12 +328,13 @@ class ConfigService:
             if "ai" in settings_data and settings_data["ai"]:
                 try:
                     ai_conf = settings_data["ai"]
-                    # 注意：如果 masking 处理过 api_key (e.g. ****)，这里需要处理吗？
-                    # 当前 export_ai_config 直接读取文件，应该包含完整 key（文件里是明文）。前端展示才 mask。
-                    # 所以这里导出的是完整 key，可以直接导入。
                     if ai_conf.get("api_key"):
                         if not self.save_ai_config(
-                            ai_conf["api_key"], ai_conf.get("base_url"), ai_conf.get("model")
+                            ai_conf["api_key"],
+                            ai_conf.get("base_url"),
+                            ai_conf.get("model"),
+                            ai_conf.get("api_type", DEFAULT_API_TYPE),
+                            ai_conf.get("reasoning_effort"),
                         ):
                             raise ValueError("AI 设置未保存")
                         result["settings_imported"] += 1
@@ -361,28 +368,20 @@ class ConfigService:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         model: Optional[str] = None,
+        api_type: APIType = DEFAULT_API_TYPE,
+        reasoning_effort: Optional[str] = None,
     ) -> bool:
-        """
-        保存 AI 配置
-
-        Args:
-            api_key: OpenAI API Key
-            base_url: API Base URL（可选）
-            model: 模型名称（可选）
-
-        Returns:
-            是否成功保存
-        """
-        existing = self.get_ai_config() or {}
-        normalized_api_key = (api_key or "").strip()
-        final_api_key = normalized_api_key or existing.get("api_key", "")
-        if not final_api_key:
-            raise ValueError("API Key 不能为空")
-
-        config = {"api_key": final_api_key}
-        config["base_url"] = base_url if base_url else None
-        config["model"] = model if model else None
-
+        key = (api_key or "").strip()
+        existing = {} if key else self.get_ai_config() or {}
+        config = normalize_ai_config(
+            key or existing.get("api_key", ""), base_url, model, api_type, reasoning_effort
+        )
+        if existing:
+            previous = existing.get("api_type", DEFAULT_API_TYPE)
+            old_url = existing.get("base_url") or AI_INTERFACES[previous]["base_url"]
+            new_url = config["base_url"] or AI_INTERFACES[api_type]["base_url"]
+            if old_url.rstrip("/") != new_url:
+                raise ValueError("更换 AI 接口地址时请重新填写 API Key")
         return self._save_app_setting("ai_config", config)
 
     def delete_ai_config(self) -> bool:
@@ -406,36 +405,21 @@ class ConfigService:
         if not config:
             return {"success": False, "message": "未配置 AI API Key"}
 
-        api_key = config.get("api_key")
-        base_url = config.get("base_url")
-        model = config.get("model", "gpt-4o")
-
-        if not api_key:
-            return {"success": False, "message": "API Key 为空"}
+        from tg_signer.ai_tools import AIResponseError, AITools
 
         try:
-            from openai import AsyncOpenAI
-
-            async with AsyncOpenAI(api_key=api_key, base_url=base_url) as client:
-                response = await client.chat.completions.create(
-                    model=model,
-                    messages=[{"role": "user", "content": "Say 'test ok' in 2 words"}],
-                    max_tokens=10,
-                )
-
-            return {
-                "success": True,
-                "message": f"连接成功！模型响应: {response.choices[0].message.content}",
-                "model_used": model,
-            }
-
-        except ImportError:
-            return {
-                "success": False,
-                "message": "未安装 openai 库，请运行: pip install openai",
-            }
-        except Exception as e:
-            return {"success": False, "message": f"连接失败: {str(e)}"}
+            tools = AITools(config)
+            try:
+                await tools.get_reply("Reply briefly.", "Say 'test ok' in 2 words")
+                return {"success": True, "message": "连接成功", "model_used": tools.default_model}
+            finally:
+                await tools.close()
+        except TimeoutError:
+            return {"success": False, "message": "AI 请求超时"}
+        except AIResponseError as exc:
+            return {"success": False, "message": str(exc)}
+        except Exception as exc:
+            return {"success": False, "message": f"AI 连接失败 ({type(exc).__name__})"}
 
     # ============ 全局设置 ============
 

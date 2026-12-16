@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory(prefix="tg-api-") as data:
     from backend.main import app
     from tg_signer.config import ActionT
     from tg_signer_contracts.actions import SUPPORT_ACTION_IDS, WAIT_MAX, WAIT_MIN
+    from tg_signer_contracts.ai import AI_INTERFACES, AI_MODEL_EFFORTS
     from tg_signer_contracts.budgets import EVENT_CHAT_RUNTIME_CONFIG_FIELDS
 
     api = app.openapi()
@@ -52,6 +53,8 @@ with tempfile.TemporaryDirectory(prefix="tg-api-") as data:
                     "components": {"schemas": schemas},
                 },
                 "constants": {
+                    "AI_INTERFACES": AI_INTERFACES,
+                    "AI_MODEL_EFFORTS": AI_MODEL_EFFORTS,
                     "PASSWORD_MAX_LENGTH": PASSWORD_MAX_LENGTH,
                     "WAIT_MIN": WAIT_MIN,
                     "WAIT_MAX": WAIT_MAX,

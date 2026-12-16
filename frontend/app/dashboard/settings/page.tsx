@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ensureAccessToken, logout, setToken } from "../../../lib/auth";
-import { PASSWORD_MAX_LENGTH } from "../../../lib/api/generated";
+import { AI_INTERFACES, AI_MODEL_EFFORTS, PASSWORD_MAX_LENGTH } from "../../../lib/api/generated";
 import {
     changePassword,
     changeUsername,
@@ -51,6 +51,7 @@ import { IconButton } from "../../../components/ui/icon-button";
 import { StatusBadge } from "../../../components/ui/status-badge";
 import { ModalShell } from "../../../components/ui/modal-shell";
 import { FormField } from "../../../components/ui/form-field";
+import { Select } from "../../../components/ui/select";
 import { Input } from "../../../components/ui/input";
 import { Button } from "../../../components/ui/button";
 import { ThemeLanguageToggle } from "../../../components/ThemeLanguageToggle";
@@ -58,6 +59,25 @@ import { AppFooter } from "../../../components/app-footer";
 import { useLanguage } from "../../../context/LanguageContext";
 
 const appVersion = process.env.NEXT_PUBLIC_APP_VERSION || "dev";
+
+type AIType = keyof typeof AI_INTERFACES;
+
+function effortOptions(type: AIType, model: string): readonly string[] {
+    const info = AI_INTERFACES[type];
+    const models: Record<string, readonly string[]> = AI_MODEL_EFFORTS[type];
+    const name = (model.trim() || info.model).replace(/^models\//, "");
+    return Object.hasOwn(models, name) ? models[name] : info.efforts;
+}
+
+function aiFields(config?: AIConfig | null) {
+    return {
+        api_type: config?.api_type ?? "openai_chat",
+        api_key: "",
+        base_url: config?.base_url || "",
+        model: config?.model || "",
+        reasoning_effort: config?.reasoning_effort || "",
+    };
+}
 
 export default function SettingsPage() {
     const router = useRouter();
@@ -98,11 +118,16 @@ export default function SettingsPage() {
 
     // AI 配置
     const [aiConfig, setAIConfigState] = useState<AIConfig | null>(null);
-    const [aiForm, setAIForm] = useState({
-        api_key: "",
-        base_url: "",
-        model: "gpt-4o",
-    });
+    const [aiForm, setAIForm] = useState(() => aiFields());
+    const aiInterface = AI_INTERFACES[aiForm.api_type];
+    const aiEfforts = effortOptions(aiForm.api_type, aiForm.model);
+    const savedAI = aiFields(aiConfig);
+    const aiChanged = aiForm.api_type !== savedAI.api_type || aiForm.model !== savedAI.model ||
+        aiForm.base_url !== savedAI.base_url || aiForm.reasoning_effort !== savedAI.reasoning_effort ||
+        !!aiForm.api_key;
+    const canKeepKey = !!aiConfig?.api_key_masked &&
+        (aiForm.base_url.trim() || aiInterface.base_url).replace(/\/+$/, "") ===
+        (savedAI.base_url || AI_INTERFACES[savedAI.api_type].base_url).replace(/\/+$/, "");
     const [aiTestResult, setAITestResult] = useState<string | null>(null);
     const [aiTestStatus, setAITestStatus] = useState<"success" | "error" | null>(null);
     const [aiTesting, setAITesting] = useState(false);
@@ -157,14 +182,9 @@ export default function SettingsPage() {
     async function loadAIConfig() {
         try {
             const config = await getAIConfig();
-            setAIConfigState(config);
-            if (config) {
-                setAIForm({
-                    api_key: "", // 不回填密钥
-                    base_url: config.base_url || "",
-                    model: config.model || "gpt-4o",
-                });
-            }
+            setAIConfigState(config.has_config ? config : null);
+            setAIForm(aiFields(config));
+            setAITestResult(null);
         } catch (err) { }
     };
 
@@ -325,20 +345,28 @@ export default function SettingsPage() {
         }
     };
 
+    const changeAIType = (api_type: AIType) => {
+        const sameService = AI_INTERFACES[api_type].base_url === aiInterface.base_url;
+        setAIForm({
+            ...aiFields(),
+            api_type,
+            base_url: sameService ? aiForm.base_url : "",
+            api_key: sameService ? aiForm.api_key : "",
+        });
+    };
+
     const handleSaveAI = async () => {
         try {
             setConfigLoading(true);
-            const payload: { api_key?: string; base_url?: string; model?: string } = {
-                base_url: aiForm.base_url.trim() || undefined,
-                model: aiForm.model.trim() || undefined,
-            };
-            const nextApiKey = aiForm.api_key.trim();
-            if (nextApiKey) {
-                payload.api_key = nextApiKey;
-            }
-            await saveAIConfig(payload);
+            await saveAIConfig({
+                api_type: aiForm.api_type,
+                reasoning_effort: aiForm.reasoning_effort || null,
+                base_url: aiForm.base_url.trim() || null,
+                model: aiForm.model.trim() || null,
+                api_key: aiForm.api_key.trim() || undefined,
+            });
             addToast(t("ai_save_success"), "success");
-            loadAIConfig();
+            await loadAIConfig();
         } catch (err: any) {
             addToast(formatErrorMessage("save_failed", err), "error");
         } finally {
@@ -354,10 +382,10 @@ export default function SettingsPage() {
             const res = await testAIConnection();
             if (res.success) {
                 setAITestStatus("success");
-                setAITestResult(t("connect_success"));
+                setAITestResult([t("connect_success"), res.model_used].filter(Boolean).join(" · "));
             } else {
                 setAITestStatus("error");
-                setAITestResult(t("connect_failed"));
+                setAITestResult(res.message || t("connect_failed"));
             }
         } catch (err: any) {
             setAITestStatus("error");
@@ -373,7 +401,8 @@ export default function SettingsPage() {
             await deleteAIConfig();
             addToast(t("ai_delete_success"), "success");
             setAIConfigState(null);
-            setAIForm({ api_key: "", base_url: "", model: "gpt-4o" });
+            setAIForm(aiFields());
+            setAITestResult(null);
             setShowDeleteAIDialog(false);
         } catch (err: any) {
             addToast(formatErrorMessage("delete_failed", err), "error");
@@ -699,46 +728,67 @@ export default function SettingsPage() {
                                     </div>
                                 </div>
                                 {aiConfig ? (
-                                    <Button variant="secondary" onClick={() => setShowDeleteAIDialog(true)} disabled={configLoading} className="text-[var(--danger)] hover:bg-[var(--danger-muted)]">
+                                    <Button variant="secondary" onClick={() => setShowDeleteAIDialog(true)} disabled={configLoading || aiTesting} className="text-[var(--danger)] hover:bg-[var(--danger-muted)]">
                                         <Trash weight="bold" size={16} />
                                         {t("delete_ai_config")}
                                     </Button>
                                 ) : null}
                             </div>
-                            <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-                                <div className="md:col-span-2">
-                                    <FormField label={t("api_key")} hint={aiConfig?.api_key_masked ? t("api_key_keep_hint") : undefined}>
-                                        <Input
-                                            type="password"
-                                            value={aiForm.api_key}
-                                            onChange={(e) => setAIForm({ ...aiForm, api_key: e.target.value })}
-                                            placeholder={aiConfig?.api_key_masked || t("api_key")}
-                                        />
-                                    </FormField>
-                                </div>
-                                <FormField label={t("base_url")}>
-                                    <Input
+                            <fieldset disabled={aiTesting || configLoading} className="mb-4 grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+                                <FormField htmlFor="ai-interface" label={t("ai_interface")}>
+                                    <Select id="ai-interface" value={aiForm.api_type}
+                                        onChange={(e) => changeAIType(e.target.value as AIType)}>
+                                        {Object.entries(AI_INTERFACES).map(([value, info]) => (
+                                            <option key={value} value={value}>{info.label}</option>
+                                        ))}
+                                    </Select>
+                                </FormField>
+                                <FormField htmlFor="ai-effort" label={t("ai_effort")} hint={t(aiEfforts.length ? "ai_effort_hint" : "ai_effort_unavailable")}>
+                                    <Select id="ai-effort" disabled={!aiEfforts.length} value={aiForm.reasoning_effort}
+                                        onChange={(e) => setAIForm({ ...aiForm, reasoning_effort: e.target.value })}>
+                                        <option value="">{t("ai_default")}</option>
+                                        {aiEfforts.map((level) => (
+                                            <option key={level} value={level}>{t(`ai_${level}`)} ({level})</option>
+                                        ))}
+                                    </Select>
+                                </FormField>
+                                <FormField htmlFor="ai-base" label={t("base_url")}>
+                                    <Input id="ai-base"
                                         value={aiForm.base_url}
                                         onChange={(e) => setAIForm({ ...aiForm, base_url: e.target.value })}
-                                        placeholder={t("ai_base_url_placeholder")}
+                                        placeholder={aiInterface.base_url}
                                     />
                                 </FormField>
-                                <FormField label={t("model")}>
-                                    <Input
+                                <FormField htmlFor="ai-model" label={t("model")}>
+                                    <Input id="ai-model"
                                         value={aiForm.model}
-                                        onChange={(e) => setAIForm({ ...aiForm, model: e.target.value })}
+                                        onChange={(e) => {
+                                            const model = e.target.value;
+                                            const allowed = effortOptions(aiForm.api_type, model);
+                                            setAIForm({ ...aiForm, model, reasoning_effort: allowed.includes(aiForm.reasoning_effort) ? aiForm.reasoning_effort : "" });
+                                        }}
+                                        placeholder={aiInterface.model}
                                     />
                                 </FormField>
-                            </div>
-                            <div className="flex flex-wrap gap-3">
-                                <Button onClick={handleSaveAI} disabled={configLoading}>
+                                <FormField className="md:col-span-2" htmlFor="ai-key" label={t("api_key")}
+                                    hint={canKeepKey ? t("api_key_keep_hint") : aiConfig ? t("ai_key_changed") : undefined}>
+                                    <Input id="ai-key" type="password"
+                                        value={aiForm.api_key}
+                                        onChange={(e) => setAIForm({ ...aiForm, api_key: e.target.value })}
+                                        placeholder={canKeepKey ? aiConfig?.api_key_masked || "" : t("api_key")}
+                                    />
+                                </FormField>
+                            </fieldset>
+                            <div className="flex flex-wrap items-center gap-3">
+                                <Button onClick={handleSaveAI} disabled={configLoading || aiTesting || (!canKeepKey && !aiForm.api_key.trim())}>
                                     {configLoading ? <Spinner className="animate-spin" /> : t("save")}
                                 </Button>
-                                <Button variant="secondary" onClick={handleTestAI} disabled={aiTesting || configLoading}>
+                                <Button variant="secondary" onClick={handleTestAI} disabled={!aiConfig || aiChanged || aiTesting || configLoading}>
                                     {aiTesting ? <Spinner className="animate-spin" /> : t("test_connection")}
                                 </Button>
+                                {aiChanged && <span className="text-xs text-[var(--text-tertiary)]">{t("ai_save_first")}</span>}
                             </div>
-                            {aiTestResult ? (
+                            {!aiChanged && aiTestResult ? (
                                 <div className={`mt-4 rounded-xl border p-3 text-[11px] ${aiTestStatus === "success"
                                     ? "border-[var(--success)]/20 bg-[var(--success-muted)] text-[var(--success)]"
                                     : "border-[var(--danger)]/20 bg-[var(--danger-muted)] text-[var(--danger)]"

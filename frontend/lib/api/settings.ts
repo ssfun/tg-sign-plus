@@ -1,3 +1,4 @@
+import type { Schema } from "./generated";
 import { request, pathSegment } from "./http";
 
 // ============ 配置管理 ============
@@ -86,12 +87,7 @@ export const changeUsername = (newUsername: string, password: string) =>
 
 // ============ AI 配置 ============
 
-export interface AIConfig {
-  has_config: boolean;
-  base_url?: string;
-  model?: string;
-  api_key_masked?: string;
-}
+export type AIConfig = Schema["AIConfigResponse"];
 
 export interface ChangeUsernameResponse {
   success: boolean;
@@ -109,7 +105,7 @@ export const getAIConfig = () =>
   request<AIConfig>("/config/ai");
 
 export const saveAIConfig = (
-  config: { api_key?: string; base_url?: string; model?: string }
+  config: Schema["AIConfigRequest"]
 ) =>
   request<{ success: boolean; message: string }>("/config/ai", {
     method: "POST",

@@ -13,6 +13,7 @@ from backend.models.user import User
 from backend.scheduler import ScheduleError
 from backend.services.config import get_config_service
 from backend.services.sign_tasks import SignTaskService, get_sign_task_service
+from tg_signer_contracts.ai import DEFAULT_API_TYPE, APIType
 
 router = APIRouter()
 
@@ -225,12 +226,16 @@ async def delete_sign_task(
 
 
 class AIConfigRequest(BaseModel):
+    api_type: APIType = DEFAULT_API_TYPE
+    reasoning_effort: Optional[str] = None
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
 
 
 class AIConfigResponse(BaseModel):
+    api_type: APIType = DEFAULT_API_TYPE
+    reasoning_effort: Optional[str] = None
     has_config: bool
     base_url: Optional[str] = None
     model: Optional[str] = None
@@ -255,21 +260,13 @@ def get_ai_config(current_user: User = Depends(get_current_user_readonly)):
         if not config:
             return AIConfigResponse(has_config=False)
 
-        api_key = config.get("api_key", "")
-        if api_key:
-            masked = (
-                api_key[:4] + "*" * (len(api_key) - 8) + api_key[-4:]
-                if len(api_key) > 8
-                else "****"
-            )
-        else:
-            masked = None
-
         return AIConfigResponse(
             has_config=True,
+            api_type=config.get("api_type", DEFAULT_API_TYPE),
+            reasoning_effort=config.get("reasoning_effort"),
             base_url=config.get("base_url"),
             model=config.get("model"),
-            api_key_masked=masked,
+            api_key_masked=_mask_secret(config.get("api_key")),
         )
     except Exception as e:
         raise HTTPException(
@@ -283,11 +280,8 @@ def save_ai_config(
     request: AIConfigRequest, current_user: User = Depends(get_current_user_readonly)
 ):
     try:
-        get_config_service().save_ai_config(
-            api_key=request.api_key,
-            base_url=request.base_url,
-            model=request.model,
-        )
+        if not get_config_service().save_ai_config(**request.model_dump()):
+            raise RuntimeError("AI 设置未保存")
         return AIConfigSaveResponse(success=True, message="AI config saved")
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

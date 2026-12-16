@@ -5,6 +5,14 @@ export interface components {
     schemas: {
         /** AIConfigRequest */
         AIConfigRequest: {
+            /**
+             * Api Type
+             * @default openai_chat
+             * @enum {string}
+             */
+            api_type?: "openai_chat" | "openai_responses" | "anthropic_messages" | "gemini_contents";
+            /** Reasoning Effort */
+            reasoning_effort?: string | null;
             /** Api Key */
             api_key?: string | null;
             /** Base Url */
@@ -14,6 +22,14 @@ export interface components {
         };
         /** AIConfigResponse */
         AIConfigResponse: {
+            /**
+             * Api Type
+             * @default openai_chat
+             * @enum {string}
+             */
+            api_type?: "openai_chat" | "openai_responses" | "anthropic_messages" | "gemini_contents";
+            /** Reasoning Effort */
+            reasoning_effort?: string | null;
             /** Has Config */
             has_config: boolean;
             /** Base Url */
@@ -1524,6 +1540,8 @@ export type $defs = Record<string, never>;
 export type operations = Record<string, never>;
 
 export type Schema = components["schemas"];
+export const AI_INTERFACES = {"openai_chat":{"label":"OpenAI (Chat Completions)","base_url":"https://api.openai.com/v1","model":"gpt-4o","efforts":["none","minimal","low","medium","high","xhigh","max"]},"openai_responses":{"label":"OpenAI (Responses)","base_url":"https://api.openai.com/v1","model":"gpt-5-mini","efforts":["none","minimal","low","medium","high","xhigh","max"]},"anthropic_messages":{"label":"Anthropic (Messages)","base_url":"https://api.anthropic.com/v1","model":"claude-sonnet-4-6","efforts":["none","low","medium","high","xhigh","max"]},"gemini_contents":{"label":"Gemini (Contents)","base_url":"https://generativelanguage.googleapis.com/v1beta","model":"gemini-3.6-flash","efforts":["minimal","low","medium","high","xhigh"]}} as const;
+export const AI_MODEL_EFFORTS = {"openai_chat":{"gpt-4o":[],"gpt-5-mini":["minimal","low","medium","high"]},"openai_responses":{"gpt-4o":[],"gpt-5-mini":["minimal","low","medium","high"]},"anthropic_messages":{"claude-sonnet-4-6":["none","low","medium","high","max"]},"gemini_contents":{"gemini-3.6-flash":["minimal","low","medium","high"]}} as const;
 export const PASSWORD_MAX_LENGTH = 128 as const;
 export const WAIT_MIN = 1 as const;
 export const WAIT_MAX = 300 as const;

@@ -22,7 +22,6 @@ dependencies = [
     "pydantic-settings>=2.10,<3",
     "openai",
     "croniter",
-    "json_repair",
     "typing-extensions",
     "httpx[socks]",
     "fastapi>=0.168.1,<0.169",

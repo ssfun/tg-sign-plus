@@ -27,6 +27,8 @@ jobs:
       - run: python -m pytest -q -W error:datetime.datetime.utc:DeprecationWarning -W error::pyotp.InsecureSecretWarning
       - name: Runtime upgrade and recovery E2E
         run: python tests/e2e/runtime_upgrade.py --output /tmp/resource-e2e
+      - name: AI interfaces HTTP E2E
+        run: python tests/e2e/ai_interfaces.py --output /tmp/resource-e2e
       - name: Resource efficiency HTTP E2E
         run: python tests/e2e/resource_efficiency.py --output /tmp/resource-e2e
       - name: Resource convergence HTTP and WebSocket E2E

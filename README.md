@@ -23,7 +23,7 @@ TG-Sign-Plus 由 FastAPI 后端、Next.js 管理端和 `tg-signer` 自动化核�
 | 签到任务 | 创建、编辑、启停、立即执行、复制、导入导出 | 交互式配置、执行、列出 |
 | 调度 | 固定时间/Cron、每日时间范围内随机执行 | `run`/`run-once` 只执行一次，不启动后端调度器 |
 | 执行记录 | 实时流程、历史记录、结构化诊断、账号日志 | `diagnose-run`、`canary-report` |
-| AI 能力 | 配置 OpenAI 兼容接口，用于图片选项、OCR、计算题和诗词题 | 环境变量或 `llm-config` |
+| AI 能力 | 使用 OpenAI、Anthropic 或 Gemini 处理图片选项、OCR、计算题和诗词题 | 环境变量或 `llm-config` |
 | 消息监控 | 当前没有对应页面 | 文本匹配、自动回复、转发、Server酱、UDP/HTTP 回调 |
 | 管理端安全 | JWT access token、refresh cookie、CSRF、可选 TOTP | 不适用 |
 
@@ -195,7 +195,7 @@ npm run build
 ### 基本操作
 
 1. 使用管理员账号登录，在“设置”中修改用户名/密码，并按需启用管理端 TOTP。
-2. 在“设置”中配置 Telegram API 凭证和 OpenAI 兼容接口。项目内置 Telegram API 凭证可直接试用，但长期部署建议换成自己的 `api_id`/`api_hash`。
+2. 在“设置”中配置 Telegram API 凭证和 AI 接口。项目内置 Telegram API 凭证可直接试用，但长期部署建议换成自己的 `api_id`/`api_hash`。
 3. 在账号页通过手机号或二维码登录 Telegram。若 Telegram 账号启用了两步验证，还需输入该账号的 2FA 密码。
 4. 每个账号可单独设置代理、备注和聊天缓存有效期。代理格式由后端解析，例如 `socks5://user:pass@host:port`。
 5. 进入账号工作台创建任务，选择目标会话、调度模式和动作序列。
@@ -300,12 +300,29 @@ APP_DATABASE_URL=postgresql://user:password@db:5432/tg_sign_plus
 | 环境变量 | 说明 |
 | --- | --- |
 | `TG_API_ID` / `TG_API_HASH` | 覆盖管理端保存或项目内置的 Telegram API 凭证 |
-| `OPENAI_API_KEY` | CLI 使用的 OpenAI 或兼容服务 API Key |
-| `OPENAI_BASE_URL` | CLI 使用的可选兼容接口地址 |
-| `OPENAI_MODEL` | CLI 使用的模型名称 |
+| `TG_AI_API_TYPE` | CLI 接口类型，默认 `openai_chat` |
+| `OPENAI_API_KEY` | 所选服务的 API Key，所有接口共用这个变量名 |
+| `OPENAI_BASE_URL` | 可选基础地址，留空使用所选服务的官方地址 |
+| `OPENAI_MODEL` | 可选模型名称，留空使用下表默认模型 |
+| `OPENAI_REASONING_EFFORT` | 可选思考强度，留空时不发送思考参数 |
 | `SERVER_CHAN_SEND_KEY` | CLI 消息监控的 Server酱 SendKey |
 
-Web 后端的 Telegram、AI 和全局设置保存在数据库中。`TG_API_ID`/`TG_API_HASH` 可以覆盖 Web 保存的 Telegram 凭证，但 Web 签到运行时的 AI 配置只读取管理端保存值。CLI 则优先读取上述 OpenAI 环境变量，也可读取 `--workdir` 下的 `.env` 和交互式配置文件。
+Web 后端的 Telegram、AI 和全局设置保存在数据库中。`TG_API_ID`/`TG_API_HASH` 可以覆盖 Web 保存的 Telegram 凭证。Web 签到和连接测试只使用管理端保存的 AI 配置。
+
+CLI 检测到 `OPENAI_API_KEY` 时使用环境变量（含 `--workdir` 下的 `.env`）。请用 `TG_AI_API_TYPE` 选择接口。未设置时，CLI 仍识别旧变量 `OPENAI_API_TYPE` 中的下表接口名，忽略 SDK 专用值（如 `openai`、`azure`）。
+
+未设置 `OPENAI_API_KEY` 时，CLI 读取 `tg-signer llm-config` 保存的 `.openai_config.json`。文件中未指定接口时继续使用 Chat Completions。两种 OpenAI 接口优先使用文件内的地址，留空时沿用 `OPENAI_BASE_URL`。Anthropic 和 Gemini 的文件配置不继承这个环境变量。
+
+在 Web 的“设置 → 外部集成 → AI 模型配置”中选择接口、模型和思考强度，保存后点击“测试连接”。测试会向所选模型发送一条简短的文本请求，可能产生费用。更换基础地址时需要重新输入密钥。自定义地址应包含所需的版本路径（如 `https://gateway.example/v1`），无需填写具体操作路径。
+
+| 接口 | `TG_AI_API_TYPE` | 默认模型 | 默认模型可选的思考强度 |
+| --- | --- | --- | --- |
+| OpenAI (Chat Completions) | `openai_chat` | `gpt-4o` | 仅模型默认，换用推理模型可调 |
+| OpenAI (Responses) | `openai_responses` | `gpt-5-mini` | `minimal`、`low`、`medium`、`high` |
+| Anthropic (Messages) | `anthropic_messages` | `claude-sonnet-4-6` | `none`、`low`、`medium`、`high`、`max` |
+| Gemini (Contents) | `gemini_contents` | `gemini-3.6-flash` | `minimal`、`low`、`medium`、`high` |
+
+自定义模型的可用档位取决于服务商。OpenAI 分别使用 `reasoning_effort` 和 `reasoning.effort`。Anthropic 的 `none` 关闭思考，其他档位启用自适应思考并设置 `output_config.effort`，不支持自适应思考的模型请保留默认。Gemini 使用 `thinkingLevel`，其中 `gemini-2.5-*` 改用 `thinkingBudget`，将 `minimal/low/medium/high/xhigh` 分别映射为 128、1024、4096、8192、16384 个 token。较高强度可能增加耗时和费用。图片任务需要模型支持图片输入。
 
 ### 并发与超时
 

@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from typing import Dict, List, Optional
 
-from tg_signer.ai_tools import OpenAIConfig
 from tg_signer.core import UserSigner
+from tg_signer_contracts.ai import AIConfig
 
 from backend.services.sign_task_event_presets import (
     normalize_event_task_config,
@@ -78,7 +78,7 @@ class BackendUserSigner(UserSigner):
             db.close()
 
     @staticmethod
-    def _load_backend_ai_config() -> Optional[OpenAIConfig]:
+    def _load_backend_ai_config() -> Optional[AIConfig]:
         from backend.services.config import get_config_service
 
         config = get_config_service().get_ai_config()
@@ -89,11 +89,7 @@ class BackendUserSigner(UserSigner):
         if not api_key:
             return None
 
-        return OpenAIConfig(
-            api_key=api_key,
-            base_url=config.get("base_url") or None,
-            model=config.get("model") or None,
-        )
+        return config
 
     def _get_config_repo(self):
         from backend.repositories.sign_task_config_repo import get_sign_task_config_repo

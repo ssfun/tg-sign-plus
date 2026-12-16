@@ -394,7 +394,7 @@ def monitor_config(ctx, args: tuple[str, ...]):
 @signer.command("llm-config")
 @click.pass_context
 def llm_config(ctx):
-    """交互式保存 OpenAI/兼容接口配置。"""
+    """交互式保存 AI 接口、模型和思考强度。"""
     OpenAIConfigManager(ctx.obj["workdir"]).ask_for_config()
 
 
