@@ -42,11 +42,16 @@ For browser reproduction:
    --output /tmp/convergence/browser --serve 18766`.
 2. In an ego-browser TaskSpace, use a nonzero viewport, log in at
    `http://127.0.0.1:18766` with the synthetic user `review` / `Review123!`,
-   and open `/dashboard/account-tasks?name=acct00&new=1`.
+   and open `/dashboard/account-tasks?name=acct00` in Chinese.
 3. Import `tests/e2e/chat_picker_browser.mjs` in the ego-browser Node runtime.
+   On a fresh server with the first task paused, call
+   `verifyTaskIsolation(page, '/tmp/convergence')`. It selects two runs with
+   identical timestamps and delays a successful toggle until account B loads.
+   Check `task-isolation.json` for an empty `oldReads` array and only account B's task.
+4. Navigate with a full page load to `/dashboard/account-tasks?name=acct00&new=1`.
    Call `verifyChatPicker(page, '/tmp/convergence')` and then
    `verifyChatPickerRaces(page, '/tmp/convergence')` on the same Page.
    The helpers record bounded rows, selection, retry, actual request aborts,
    account switching, desktop/mobile geometry and DOM snapshots.
-4. Finish the TaskSpace and stop the isolated server. The helpers do not send
+5. Finish the TaskSpace and stop the isolated server. The helpers do not send
    Telegram messages or execute sign tasks.

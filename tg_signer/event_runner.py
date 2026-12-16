@@ -2236,6 +2236,7 @@ class SignEventRunner:
         finally:
             if self._retry_task and not self._retry_task.done():
                 self._retry_task.cancel()
+                await asyncio.gather(self._retry_task, return_exceptions=True)
 
     def _complete_run(self, source: str) -> EventRunResult:
         result = self.result or EventRunResult(EventRunStatus.FAILED, "missing result")
@@ -2290,9 +2291,11 @@ class SignEventRunner:
             )
             return False
         finally:
-            if not finished_task.done():
-                finished_task.cancel()
-            await asyncio.gather(finished_task, return_exceptions=True)
+            # A parent timeout can interrupt asyncio.wait before either child wins.
+            for child in (history_task, finished_task):
+                if not child.done():
+                    child.cancel()
+            await asyncio.gather(history_task, finished_task, return_exceptions=True)
 
     def _state_snapshot_meta(self) -> dict:
         action = self._current_response_action()

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import random
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -79,7 +80,10 @@ def _parse_range_window(
     if start_dt is None or end_dt is None:
         return None
     if end_dt < start_dt:
-        end_dt += timedelta(days=1)
+        if now <= end_dt:
+            start_dt -= timedelta(days=1)
+        else:
+            end_dt += timedelta(days=1)
     return start_dt, end_dt
 
 
@@ -98,11 +102,14 @@ def _parse_last_run_time(last_run: dict | None) -> datetime | None:
     return parsed
 
 
-def _has_run_on_local_day(last_run: dict | None, now: datetime, tz: ZoneInfo) -> bool:
-    last_run_dt = _parse_last_run_time(last_run)
-    if last_run_dt is None:
+def _ran_in_window(task: dict, now: datetime) -> bool:
+    last = _parse_last_run_time(task.get("last_run"))
+    if last is None:
         return False
-    return last_run_dt.astimezone(tz).date() == now.date()
+    window = _parse_range_window(task.get("range_start") or "", task.get("range_end") or "", now)
+    if window and window[0].date() != window[1].date():
+        return window[0] <= last <= window[1]
+    return last.astimezone(now.tzinfo).date() == now.date()
 
 
 def _cron_job_id(account_name: str, task_name: str) -> str:
@@ -142,25 +149,15 @@ def _remove_range_execution_job(account_name: str, task_name: str) -> None:
     if scheduler is None:
         return
     job_id = _range_execution_job_id(account_name, task_name)
-    try:
-        if scheduler.get_job(job_id):
-            scheduler.remove_job(job_id)
-    except Exception:
-        _get_scheduler_logger().warning(
-            "Scheduler: 移除预计执行任务失败 id=%s",
-            job_id,
-            exc_info=True,
-        )
-
-
-def _clear_next_scheduled_at(task_name: str, account_name: str) -> None:
-    _update_next_scheduled_at(task_name, account_name, None)
+    if scheduler.get_job(job_id):
+        scheduler.remove_job(job_id)
 
 
 def _schedule_range_execution(
     account_name: str,
     task_name: str,
     actual_run_time: datetime,
+    *, restore: bool = False,
 ) -> None:
     logger = _get_scheduler_logger()
     if scheduler is None:
@@ -170,15 +167,17 @@ def _schedule_range_execution(
     scheduler.add_job(
         _execute_sign_task,
         trigger=DateTrigger(run_date=actual_run_time),
+        kwargs={"expected_at": actual_run_time.astimezone(timezone.utc)},
         id=job_id,
         args=[account_name, task_name],
         replace_existing=True,
     )
-    _update_next_scheduled_at(
-        task_name,
-        account_name,
-        actual_run_time.astimezone(timezone.utc),
-    )
+    if not restore:
+        try:
+            _update_next_scheduled_at(task_name, account_name, actual_run_time.astimezone(timezone.utc))
+        except Exception:
+            _remove_range_execution_job(account_name, task_name)
+            raise
     logger.info(
         "Scheduler: 已登记一次性执行任务 id=%s run_at=%s",
         job_id,
@@ -186,13 +185,18 @@ def _schedule_range_execution(
     )
 
 
-async def _execute_sign_task(account_name: str, task_name: str) -> None:
+async def _execute_sign_task(account_name: str, task_name: str, *, expected_at: datetime | None = None) -> None:
     """实际执行签到任务"""
     from backend.services.sign_tasks import get_sign_task_service
 
     logger = _get_scheduler_logger()
     try:
-        _clear_next_scheduled_at(task_name, account_name)
+        if expected_at is not None:
+            # A dispatched timer can outlive a pause, edit or deletion.
+            from backend.repositories.sign_task_config_repo import get_sign_task_config_repo
+
+            if not get_sign_task_config_repo().claim_scheduled_run(task_name, account_name, expected_at):
+                return
         logger.info(f"Scheduler: 开始执行签到任务 {task_name} (账号: {account_name})")
         sign_task_service = get_sign_task_service()
         result = await sign_task_service.run_task_with_logs(account_name, task_name)
@@ -219,6 +223,9 @@ async def _job_run_sign_task(
             logger.warning(
                 f"Scheduler: 任务 {task_name} (账号: {account_name}) 配置不存在"
             )
+            return
+
+        if not task_config.get("enabled", True):
             return
 
         if not skip_range_delay and task_config.get("execution_mode") == "range":
@@ -248,6 +255,10 @@ async def _job_run_sign_task(
 
                     if window is not None:
                         start_dt, end_dt = window
+                        if end_dt > start_dt and not start_dt <= now <= end_dt:
+                            return
+                        if end_dt > start_dt:
+                            start_dt = max(start_dt, now)
                         total_seconds = (end_dt - start_dt).total_seconds()
 
                         if total_seconds > 0:
@@ -274,96 +285,22 @@ async def _job_run_sign_task(
         logger.error(f"Scheduler: 运行签到任务 {task_name} 失败: {e}", exc_info=True)
 
 
-async def _restore_pending_range_jobs(sign_tasks: list[dict]) -> None:
-    tz = _get_scheduler_timezone()
-    logger = _get_scheduler_logger()
-    now_utc = datetime.now(timezone.utc)
-
-    for st in sign_tasks:
-        if not st.get("enabled", True) or st.get("execution_mode") != "range":
-            continue
-
-        scheduled_at = _parse_scheduled_time(st.get("next_scheduled_at"))
-        if scheduled_at is None:
-            continue
-
-        if scheduled_at <= now_utc:
-            _clear_next_scheduled_at(st["name"], st["account_name"])
-            continue
-
-        if _has_run_on_local_day(st.get("last_run"), now_utc.astimezone(tz), tz):
-            _clear_next_scheduled_at(st["name"], st["account_name"])
-            continue
-
-        try:
-            _schedule_range_execution(
-                st["account_name"],
-                st["name"],
-                scheduled_at.astimezone(tz),
-            )
-            logger.info(
-                "Scheduler: 已恢复预计执行任务 sign-%s-%s -> %s",
-                st["account_name"],
-                st["name"],
-                scheduled_at.isoformat(),
-            )
-        except Exception as e:
-            logger.error("Scheduler: 恢复预计执行任务失败: %s", e, exc_info=True)
-
-
-async def _schedule_startup_range_catchups(sign_tasks: list[dict]) -> None:
-    """启动时补跑逻辑 - 仅在没有有效预计执行时间时补建"""
-    tz = _get_scheduler_timezone()
-    logger = _get_scheduler_logger()
-    now_utc = datetime.now(timezone.utc)
-
-    for st in sign_tasks:
-        if not st.get("enabled", True) or st.get("execution_mode") != "range":
-            continue
-
-        existing_scheduled_at = _parse_scheduled_time(st.get("next_scheduled_at"))
-        if existing_scheduled_at and existing_scheduled_at > now_utc:
-            continue
-
-        range_start = st.get("range_start")
-        range_end = st.get("range_end")
-        if not range_start or not range_end:
-            continue
-
-        now = datetime.now(tz)
-        window = _parse_range_window(range_start, range_end, now)
-        if window is None:
-            logger.warning(
-                f"Scheduler: 无法解析范围任务时间窗口 sign-{st['account_name']}-{st['name']} -> {range_start} - {range_end}"
-            )
-            continue
-
-        start_dt, end_dt = window
-        if now < start_dt or now > end_dt:
-            continue
-
-        if _has_run_on_local_day(st.get("last_run"), now, tz):
-            logger.info(
-                f"Scheduler: 跳过启动补跑 sign-{st['account_name']}-{st['name']}，今日已执行"
-            )
-            _clear_next_scheduled_at(st["name"], st["account_name"])
-            continue
-
-        remaining_seconds = max(0.0, (end_dt - now).total_seconds())
-        if remaining_seconds <= 0:
-            continue
-
-        random_offset = random.uniform(0, remaining_seconds)
-        actual_run_time = now + timedelta(seconds=random_offset)
-
-        try:
-            _schedule_range_execution(st["account_name"], st["name"], actual_run_time)
-            logger.info(
-                f"Scheduler: 已调度补跑任务 sign-{st['account_name']}-{st['name']} "
-                f"到 {actual_run_time.strftime('%H:%M:%S')} (剩余窗口: {int(remaining_seconds)}秒)"
-            )
-        except Exception as e:
-            logger.error(f"Scheduler: 调度补跑任务失败: {e}", exc_info=True)
+def _range_plan(task: dict, *, catch_up: bool) -> datetime | None:
+    """Keep a valid plan, or sample the part of the active window still ahead."""
+    now = datetime.now(_get_scheduler_timezone())
+    pending = _parse_scheduled_time(task.get("next_scheduled_at"))
+    if pending and pending > now.astimezone(timezone.utc):
+        local = pending.astimezone(now.tzinfo)
+        window = _parse_range_window(task["range_start"], task["range_end"], local)
+        if window and window[0] <= local <= window[1] and not _ran_in_window(task, local):
+            return pending
+    if not catch_up:
+        return None
+    window = _parse_range_window(task["range_start"], task["range_end"], now)
+    if not window or not window[0] <= now < window[1] or _ran_in_window(task, now):
+        return None
+    remaining = (window[1] - now).total_seconds()
+    return now + timedelta(seconds=random.uniform(0, remaining))
 
 
 def _log_scheduler_sync_summary(sign_tasks: list[dict]) -> None:
@@ -419,11 +356,8 @@ def get_scheduler_status(account_name: str | None = None) -> dict[str, object]:
     ]
 
     sign_task_service = get_sign_task_service()
-    sign_tasks = sign_task_service.list_task_configs()
+    sign_tasks = sign_task_service.list_task_configs(account_name)
     if account_name:
-        sign_tasks = [
-            task for task in sign_tasks if task.get("account_name") == account_name
-        ]
         sign_jobs = [job for job in sign_jobs if job.args and job.args[0] == account_name]
 
     sign_task_statuses: list[dict[str, object]] = []
@@ -497,64 +431,94 @@ def _run_maintenance() -> None:
         db.commit()
 
 
-async def sync_jobs(schedule_range_catchup: bool = False) -> None:
+class ScheduleError(RuntimeError):
+    """A task write could not be applied to the live scheduler."""
+
+
+def apply_task_job(task: dict, *, catch_up: bool = True) -> datetime | None:
+    """Reconcile the in-memory jobs. The caller persists the returned time."""
+    account, name = task["account_name"], task["name"]
+    if not task.get("enabled", True):
+        remove_sign_task_job(account, name)
+        return None
+    is_range = task.get("execution_mode") == "range"
+    schedule = task["range_start"] if is_range else task["sign_at"]
+    add_or_update_sign_task_job(account, name, schedule)
+    planned = _range_plan(task, catch_up=catch_up) if is_range else None
+    if planned:
+        _schedule_range_execution(account, name, planned, restore=True)
+    else:
+        _remove_range_execution_job(account, name)
+    return planned
+
+
+@contextmanager
+def task_job_change(account: str, name: str):
+    """Keep the previous APScheduler jobs until the synchronous DB write commits.
+
+    No await occurs between installing jobs and commit, so AsyncIOScheduler
+    cannot dispatch a newly installed timer before its database row exists.
     """
-    Sync APScheduler jobs from sign tasks.
-    """
-    if scheduler is None:
+    live = scheduler
+    if live is None:
+        yield None
         return
 
+    def reconcile(task):
+        try:
+            return apply_task_job(task)
+        except Exception as exc:
+            raise ScheduleError("调度更新失败，任务变更已撤销") from exc
+
+    ids = (_cron_job_id(account, name), _range_execution_job_id(account, name))
+    before = {key: live.get_job(key) for key in ids}
+    try:
+        yield reconcile
+    except BaseException:
+        for key, old in before.items():
+            try:
+                current = live.get_job(key)
+                if current is old:
+                    continue
+                if old is None:
+                    live.remove_job(key)
+                else:
+                    live.add_job(
+                        old.func, trigger=old.trigger, id=key, args=old.args, kwargs=old.kwargs,
+                        next_run_time=old.next_run_time, replace_existing=True,
+                    )
+            except Exception:
+                _get_scheduler_logger().exception("Scheduler: 恢复任务失败 id=%s", key)
+        raise
+
+
+async def sync_jobs(schedule_range_catchup: bool = False) -> None:
+    """Rebuild the live schedule at startup. Panel writes reconcile one task."""
+    if scheduler is None:
+        return
     from backend.services.sign_tasks import get_sign_task_service
 
-    logger = _get_scheduler_logger()
-    existing_ids = {
-        job.id
-        for job in scheduler.get_jobs()
-        if job.id.startswith("sign-") and not job.id.startswith("sign-exec-")
-    }
-    desired_ids = set()
-
-    sign_task_service = get_sign_task_service()
-    sign_tasks = sign_task_service.list_task_configs()
-    for st in sign_tasks:
-        job_id = _cron_job_id(st["account_name"], st["name"])
-        desired_ids.add(job_id)
-
-        if not st.get("enabled", True):
-            _remove_range_execution_job(st["account_name"], st["name"])
-            if job_id in existing_ids:
-                scheduler.remove_job(job_id)
-            _clear_next_scheduled_at(st["name"], st["account_name"])
-            continue
-
+    tasks = get_sign_task_service().startup_tasks()
+    desired = set()
+    for task in tasks:
+        account, name = task["account_name"], task["name"]
         try:
-            trigger = create_cron_trigger(st["sign_at"])
-            if st.get("execution_mode") == "range" and st.get("range_start"):
-                trigger = create_cron_trigger(st["range_start"])
-
-            if job_id in existing_ids:
-                scheduler.reschedule_job(job_id, trigger=trigger)
-            else:
-                scheduler.add_job(
-                    _job_run_sign_task,
-                    trigger=trigger,
-                    id=job_id,
-                    args=[st["account_name"], st["name"]],
-                    replace_existing=True,
-                )
-        except Exception as e:
-            logger.error(
-                f"Scheduler: 同步签到任务 {st['name']} 失败: {e}",
-                exc_info=True,
-            )
-
-    for job_id in existing_ids - desired_ids:
-        scheduler.remove_job(job_id)
-
-    _log_scheduler_sync_summary(sign_tasks)
-    if schedule_range_catchup:
-        await _restore_pending_range_jobs(sign_tasks)
-        await _schedule_startup_range_catchups(sign_tasks)
+            with task_job_change(account, name):
+                planned = apply_task_job(task, catch_up=schedule_range_catchup)
+                if planned != _parse_scheduled_time(task.get("next_scheduled_at")):
+                    _update_next_scheduled_at(name, account, planned)
+            if task.get("enabled", True):
+                desired.add(_cron_job_id(account, name))
+                if planned:
+                    desired.add(_range_execution_job_id(account, name))
+        except Exception:
+            # Cleanup below must not discard the jobs we just restored.
+            desired.update((_cron_job_id(account, name), _range_execution_job_id(account, name)))
+            _get_scheduler_logger().exception("Scheduler: 同步签到任务 %s/%s 失败", account, name)
+    for job in scheduler.get_jobs():
+        if job.id.startswith("sign-") and job.id not in desired:
+            scheduler.remove_job(job.id)
+    _log_scheduler_sync_summary(tasks)
 
 
 async def init_scheduler(sync_on_startup: bool = True) -> AsyncIOScheduler:
@@ -598,44 +562,23 @@ def add_or_update_sign_task_job(
     account_name: str, task_name: str, cron_expression: str, enabled: bool = True
 ) -> None:
     """动态添加或更新签到任务 Job"""
-    global scheduler
-    if not scheduler:
+    if scheduler is None:
         return
-
-    job_id = _cron_job_id(account_name, task_name)
-
     if not enabled:
         remove_sign_task_job(account_name, task_name)
         return
-
-    try:
-        trigger = create_cron_trigger(cron_expression)
-        scheduler.add_job(
-            _job_run_sign_task,
-            trigger=trigger,
-            id=job_id,
-            args=[account_name, task_name],
-            replace_existing=True,
-        )
-        print(f"Scheduler: 已添加/更新任务 {job_id} -> {cron_expression}")
-    except Exception as e:
-        print(f"Scheduler: 添加任务 {job_id} 失败: {e}")
+    scheduler.add_job(
+        _job_run_sign_task,
+        trigger=create_cron_trigger(cron_expression),
+        id=_cron_job_id(account_name, task_name),
+        args=[account_name, task_name],
+        replace_existing=True,
+    )
 
 
 def remove_sign_task_job(account_name: str, task_name: str) -> None:
-    """动态移除签到任务 Job"""
-    global scheduler
-    if not scheduler:
+    if scheduler is None:
         return
-
-    cron_job_id = _cron_job_id(account_name, task_name)
-    range_job_id = _range_execution_job_id(account_name, task_name)
-    try:
-        if scheduler.get_job(cron_job_id):
-            scheduler.remove_job(cron_job_id)
-            print(f"Scheduler: 已移除任务 {cron_job_id}")
-        if scheduler.get_job(range_job_id):
-            scheduler.remove_job(range_job_id)
-        _clear_next_scheduled_at(task_name, account_name)
-    except Exception as e:
-        print(f"Scheduler: 移除任务 {cron_job_id} 失败: {e}")
+    for job_id in (_cron_job_id(account_name, task_name), _range_execution_job_id(account_name, task_name)):
+        if scheduler.get_job(job_id):
+            scheduler.remove_job(job_id)

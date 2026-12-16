@@ -27,6 +27,8 @@ jobs:
         run: python tests/e2e/resource_efficiency.py --output /tmp/resource-e2e
       - name: Resource convergence HTTP and WebSocket E2E
         run: python tests/e2e/resource_convergence.py --output /tmp/resource-e2e/convergence
+      - name: Panel scale and task isolation E2E
+        run: python tests/e2e/panel_scale.py --output /tmp/resource-e2e/scale
       - uses: actions/upload-artifact@v4
         if: always()
         with:

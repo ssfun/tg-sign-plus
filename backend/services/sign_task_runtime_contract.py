@@ -519,8 +519,9 @@ def _normalize_reply_image_action_config(action: Dict[str, Any]) -> None:
 
 def normalize_sign_action(action: Dict[str, Any]) -> Dict[str, Any]:
     normalized = dict(action)
-    if isinstance(normalized.get("action"), bool):
-        raise ValueError("动作类型必须为数字")
+    raw_id = normalized.get("action")
+    if isinstance(raw_id, bool) or (isinstance(raw_id, float) and not raw_id.is_integer()):
+        raise ValueError("动作类型必须为整数")
     try:
         action_id = int(normalized.get("action", 0) or 0)
     except (TypeError, ValueError):

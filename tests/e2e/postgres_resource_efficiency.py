@@ -95,6 +95,21 @@ with get_session_local()() as db:
     )
     db.commit()
 assert repo.get_latest_summaries("pg")[("pg", "legacy")]["message"] == "legacy"
+assert [entry["message"] for _, entry in repo.diagnostic_entries("pg", 2)] == ["4", "3"]
+assert [row[3] for row in repo.iter_export_rows("pg", None)] == ["legacy", "4", "3", "2"]
+config_repo = get_sign_task_config_repo()
+assert config_repo.count_by_account()["pg"] == 1
+assert config_repo.get_config("sign", "pg")["last_run"]["message"] == "4"
+assert repo.clear_account_history("pg")["removed_entries"] == 4
+assert config_repo.get_config("sign", "pg")["last_run"] is None
+with engine.begin() as c:
+    c.exec_driver_sql("""ALTER TABLE sign_task_configs ADD CONSTRAINT reject_cache
+        CHECK (strpos(config_json, 'synthetic-cache-failure') = 0)""")
+repo.save_entry("sign", "pg", {"message": "synthetic-cache-failure", "success": True})
+assert repo.get_latest_summary("sign", "pg")["message"] == "synthetic-cache-failure"
+assert config_repo.get_config("sign", "pg")["last_run"] is None
+with engine.begin() as c:
+    c.exec_driver_sql("ALTER TABLE sign_task_configs DROP CONSTRAINT reject_cache")
 with engine.connect() as c:
     c.exec_driver_sql("SELECT 42")
 calls.clear()
@@ -117,6 +132,8 @@ result = {
     "v4_migration": True,
     "summary_and_legacy_queries": True,
     "sql_limit_and_pruning": True,
+    "reports_export_and_clear": True,
+    "history_survived_cache_failure": True,
     "checkout_pings": pings,
     "terminated_connection_recovered": True,
 }

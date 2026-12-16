@@ -22,10 +22,9 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, Stric
 
 from backend.core.auth import get_current_user_readonly, verify_token
 from backend.core.database import get_session_local
-from backend.core.validators import ValidationError, validate_account_name
-from backend.repositories.sign_task_config_repo import get_sign_task_config_repo
+from backend.core.validators import ValidationError, validate_account_name, validate_panel_task_name
+from backend.repositories.sign_task_config_repo import TaskConflict, get_sign_task_config_repo
 from backend.repositories.sign_task_history_repo import get_sign_task_history_repo
-from backend.services.sign_task_event_presets import validate_range_window_config
 from backend.services.sign_task_runtime_contract import (
     EVENT_CHAT_RUNTIME_CONFIG_FIELDS,
     EVENT_NUMERIC_BUDGET_MINIMUMS,
@@ -59,47 +58,11 @@ def _valid_optional_account_name(account_name: Optional[str]) -> Optional[str]:
 DiagnosticPrimitive = Union[StrictBool, StrictInt, StrictFloat, StrictStr, None]
 
 
-class ActionBase(BaseModel):
-    """动作基类"""
-
-    action: int = Field(..., description="动作类型")
-
-
-class SendTextAction(ActionBase):
-    """发送文本动作"""
-
-    action: int = Field(1, description="动作类型：1=发送文本")
-    text: str = Field(..., description="要发送的文本")
-
-
-class SendDiceAction(ActionBase):
-    """发送骰子动作"""
-
-    action: int = Field(2, description="动作类型：2=发送骰子")
-    dice: str = Field(..., description="骰子表情")
-
-
-class ClickKeyboardAction(ActionBase):
-    """点击键盘按钮动作"""
-
-    action: int = Field(3, description="动作类型：3=点击按钮")
-    text: str = Field(..., description="按钮文本")
-
-
-class ChooseOptionByImageAction(ActionBase):
-    """AI 图片识别动作"""
-
-    action: int = Field(4, description="动作类型：4=AI 图片识别")
-
-
-class ReplyByCalculationAction(ActionBase):
-    """AI 计算题动作"""
-
-    action: int = Field(5, description="动作类型：5=AI 计算题")
-
-
 class ChatConfig(BaseModel):
     """Chat 配置"""
+
+    class Config:
+        allow_inf_nan = False
 
     chat_id: int = Field(..., description="Chat ID")
     name: str = Field("", description="Chat 名称")
@@ -176,15 +139,7 @@ class SignTaskCreate(BaseModel):
 
     @validator("name")
     def name_must_be_valid_filename(cls, v):
-        import re
-
-        if not v or not v.strip():
-            raise ValueError("任务名称不能为空")
-        # Windows 文件名非法字符检查
-        invalid_chars = r'[<>:"/\\|?*]'
-        if re.search(invalid_chars, v):
-            raise ValueError('任务名称不能包含特殊字符: < > : " / \\ | ? *')
-        return v
+        return validate_panel_task_name(v)
 
     @validator("execution_mode", pre=True, always=True)
     def validate_execution_mode(cls, value):
@@ -811,6 +766,7 @@ class TaskHistoryDiagnostics(BaseModel):
 
 
 class TaskHistoryItem(BaseModel):
+    id: int
     time: str
     success: bool
     message: str = ""
@@ -1006,17 +962,8 @@ async def create_sign_task(
     service: SignTaskService = Depends(get_sign_task_service),
 ):
     """创建新的签到任务"""
-    import traceback
-
     try:
         account_name = _valid_account_name(payload.account_name)
-        validate_range_window_config(
-            {
-                "execution_mode": payload.execution_mode,
-                "range_start": payload.range_start,
-                "range_end": payload.range_end,
-            }
-        )
         chats_dict = [chat.dict(exclude_none=True) for chat in payload.chats]
 
         return await service.create_task_and_sync(
@@ -1031,14 +978,10 @@ async def create_sign_task(
             range_start=payload.range_start,
             range_end=payload.range_end,
         )
-    except HTTPException:
-        raise
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        print(f"创建任务失败: {str(e)}")
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"创建任务失败: {str(e)}")
+    except TaskConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/{task_name}", response_model=SignTaskOut)
@@ -1049,7 +992,10 @@ def get_sign_task(
     service: SignTaskService = Depends(get_sign_task_service),
 ):
     account_name = _valid_optional_account_name(account_name)
-    task = service.get_task(task_name, account_name=account_name)
+    try:
+        task = service.get_task(task_name, account_name=account_name)
+    except TaskConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not task:
         raise HTTPException(status_code=404, detail=f"任务 {task_name} 不存在")
     return task
@@ -1066,55 +1012,15 @@ async def update_sign_task(
     """更新签到任务"""
     try:
         account_name = _valid_optional_account_name(account_name)
-        existing = service.get_task(task_name, account_name=account_name)
-        if not existing:
-            raise HTTPException(status_code=404, detail=f"任务 {task_name} 不存在")
-
-        chats_dict = None
-        if payload.chats is not None:
-            chats_dict = [chat.dict(exclude_none=True) for chat in payload.chats]
-        validate_range_window_config(
-            {
-                "execution_mode": (
-                    payload.execution_mode
-                    if payload.execution_mode is not None
-                    else existing.get("execution_mode", "fixed")
-                ),
-                "range_start": (
-                    payload.range_start
-                    if payload.range_start is not None
-                    else existing.get("range_start", "")
-                ),
-                "range_end": (
-                    payload.range_end
-                    if payload.range_end is not None
-                    else existing.get("range_end", "")
-                ),
-            }
-        )
-
         return await service.update_task_and_sync(
-            task_name=task_name,
-            sign_at=payload.sign_at,
-            chats=chats_dict,
-            random_seconds=payload.random_seconds,
-            sign_interval=payload.sign_interval,
-            retry_count=payload.retry_count,
-            account_name=account_name or existing.get("account_name"),
-            execution_mode=payload.execution_mode,
-            range_start=payload.range_start,
-            range_end=payload.range_end,
+            task_name=task_name, account_name=account_name, **payload.dict(exclude_none=True)
         )
-    except HTTPException:
-        raise
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        import traceback
-
-        print(f"更新任务失败: {str(e)}")
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"更新任务失败: {str(e)}")
+    except TaskConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.patch("/{task_name}/enabled", response_model=SignTaskOut)
@@ -1135,12 +1041,6 @@ async def set_sign_task_enabled(
         raise
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        import traceback
-
-        print(f"切换任务自动调度失败: {str(e)}")
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"切换任务自动调度失败: {str(e)}")
 
 
 @router.delete("/{task_name}", status_code=status.HTTP_200_OK)
@@ -1206,8 +1106,14 @@ def get_sign_task_logs(
     service: SignTaskService = Depends(get_sign_task_service),
 ):
     account_name = _valid_optional_account_name(account_name)
-    logs = service.get_active_logs(task_name, account_name=account_name)
-    return logs
+    try:
+        if not account_name:
+            task = get_sign_task_config_repo().get_config(task_name)
+            if task:
+                account_name = task["account_name"]
+        return service.get_active_logs(task_name, account_name=account_name)
+    except TaskConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/{task_name}/history", response_model=List[TaskHistoryItem])
@@ -1360,6 +1266,10 @@ async def sign_task_logs_ws(
         account_name = _valid_optional_account_name(account_name)
         with get_session_local()() as db:
             user = verify_token(token, db)
+        if user and not account_name:
+            task = get_sign_task_config_repo().get_config(task_name)
+            if task:
+                account_name = task["account_name"]
         if not user:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return

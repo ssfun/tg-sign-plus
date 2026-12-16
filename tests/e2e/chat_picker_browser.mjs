@@ -107,3 +107,40 @@ export async function verifyChatPickerRaces(p, root) {
  }
  await fs.writeFile(root+'/browser-layout.json',JSON.stringify(sizes,null,2));
 }
+
+// Start on acct00 with the create dialog closed, using the isolated --serve database.
+export async function verifyTaskIsolation(p, root) {
+ await p.waitForSelector('text="First account"');
+ await p.click('text="日志"');
+ await p.waitForSelector('text="earlier row"');
+ await p.click('aside button:has-text("earlier row")');
+ await p.waitForFunction(()=>document.querySelector('[role="dialog"] section')?.textContent.includes("earlier row"));
+ await p.click('aside button:has-text("later row")');
+ await p.waitForFunction(()=>document.querySelector('[role="dialog"] section')?.textContent.includes("later row"));
+ await p.click('button[aria-label="Close modal"]');
+ await p.evaluate(()=>{
+  const original=window.fetch;
+  window.__oldReads=[];
+  window.fetch=async (input,options)=>{
+   const url=String(input);
+   if(window.__releaseToggle && url.includes("account_name=acct00"))window.__oldReads.push(url);
+   const response=await original(input,options);
+   if(url.endsWith("/enabled") && response.ok){
+    await new Promise(resolve=>{window.__releaseToggle=resolve});
+   }
+   return response;
+  };
+ });
+ await p.click('text="恢复"');
+ await p.waitForFunction(()=>Boolean(window.__releaseToggle));
+ await p.evaluate(()=>history.pushState(null,'','/dashboard/account-tasks?name=acct24'));
+ await p.waitForSelector('text="Second account"');
+ const state=await p.evaluate(async()=>{
+  window.__releaseToggle();
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  return {oldReads:window.__oldReads, tasks:[...document.querySelectorAll('h3[title]')].map(h=>h.title)};
+ });
+ if(state.oldReads.length || state.tasks.join()!=="Second account")throw Error(JSON.stringify(state));
+ await fs.writeFile(root+'/task-isolation.json',JSON.stringify({...state, equalTimestamps:true},null,2));
+ console.log(state);
+}

@@ -44,11 +44,9 @@ class SignTaskService:
         self._config_repo = get_sign_task_config_repo()
         self._history_repo = get_sign_task_history_repo()
         self._active_logs: Dict[tuple[str, str], List[str]] = {}  # (account, task) -> logs
-        self._active_log_offsets: Dict[tuple[str, str], int] = {}  # (account, task) -> dropped count
+        self._active_log_offsets: Dict[tuple[str, str], Dict[str, int]] = {}  # (account, task) -> dropped count
         self._active_tasks: Dict[tuple[str, str], bool] = {}  # (account, task) -> running
         self._starting_tasks: set[tuple[str, str]] = set()
-        self._cleanup_tasks: Dict[tuple[str, str], asyncio.Task] = {}
-        self._account_locks: Dict[str, asyncio.Lock] = {}  # 账号锁
         self._account_last_run_end: Dict[str, float] = {}  # 账号最后一次结束时间
         self._account_cooldown_seconds = int(
             os.getenv("SIGN_TASK_ACCOUNT_COOLDOWN", "5")
@@ -82,10 +80,7 @@ class SignTaskService:
         if self._chat_cache_service is None:
             from backend.services.sign_task_chat_cache import SignTaskChatCacheService
 
-            self._chat_cache_service = SignTaskChatCacheService(
-                self.signs_dir,
-                self._account_locks,
-            )
+            self._chat_cache_service = SignTaskChatCacheService(self.signs_dir)
         return self._chat_cache_service
 
     @property
@@ -98,8 +93,6 @@ class SignTaskService:
                 active_logs=self._active_logs,
                 active_log_offsets=self._active_log_offsets,
                 active_tasks=self._active_tasks,
-                cleanup_tasks=self._cleanup_tasks,
-                account_locks=self._account_locks,
                 account_last_run_end=self._account_last_run_end,
                 account_cooldown_seconds=self._account_cooldown_seconds,
                 get_task=self._get_task_config,
@@ -122,8 +115,10 @@ class SignTaskService:
 
     def clear_account_history_logs(self, account_name: str) -> Dict[str, int]:
         """清理某账号的历史日志，不影响其他账号"""
-        tasks = self.list_tasks(account_name=account_name)
-        return self._history_service.clear_account_history_logs(account_name, tasks)
+        return self._history_repo.clear_account_history(account_name)
+
+    def export_account_logs(self, account_name: str) -> str:
+        return self._history_service.export_account_logs(account_name)
 
     def _get_last_run_info_by_name(
         self, task_name: str, account_name: str = ""
@@ -178,6 +173,17 @@ class SignTaskService:
 
     def list_task_configs(self, account_name: Optional[str] = None) -> List[Dict[str, Any]]:
         return self._config_repo.list_configs(account_name)
+
+    def startup_tasks(self) -> list[dict]:
+        tasks = self.list_task_configs()
+        ranges = [t for t in tasks if t["enabled"] and t["execution_mode"] == "range"]
+        if ranges:
+            latest = self._history_repo.latest_times()
+            for task in ranges:
+                stamp = latest.get((task["account_name"], task["name"]))
+                if stamp:
+                    task["last_run"] = {"time": stamp}
+        return tasks
 
     def task_exists(self, task_name: str, account_name: str) -> bool:
         return self._config_repo.exists(task_name, account_name)
@@ -245,7 +251,7 @@ class SignTaskService:
         range_start: str = "",
         range_end: str = "",
     ) -> Dict[str, Any]:
-        return await self._management_service.create_task_and_sync(
+        return self.create_task(
             task_name=task_name,
             sign_at=sign_at,
             chats=chats,
@@ -297,7 +303,7 @@ class SignTaskService:
         range_start: Optional[str] = None,
         range_end: Optional[str] = None,
     ) -> Dict[str, Any]:
-        return await self._management_service.update_task_and_sync(
+        return self.update_task(
             task_name=task_name,
             sign_at=sign_at,
             chats=chats,
@@ -313,7 +319,7 @@ class SignTaskService:
     async def set_task_enabled_and_sync(
         self, task_name: str, account_name: str, enabled: bool
     ) -> Dict[str, Any]:
-        return await self._management_service.set_task_enabled_and_sync(
+        return self._management_service.set_task_enabled(
             task_name=task_name,
             account_name=account_name,
             enabled=enabled,
@@ -325,7 +331,7 @@ class SignTaskService:
     async def delete_task_and_sync(
         self, task_name: str, account_name: Optional[str] = None
     ) -> bool:
-        return await self._management_service.delete_task_and_sync(
+        return self.delete_task(
             task_name,
             account_name=account_name,
         )
@@ -397,7 +403,7 @@ class SignTaskService:
                     account_name,
                     task_name,
                 )
-                self._active_tasks[task_key] = False
+                self._active_tasks.pop(task_key, None)
                 raise
             finally:
                 self._starting_tasks.discard(task_key)
@@ -454,9 +460,9 @@ class SignTaskService:
         """获取实时日志快照，返回绝对起始偏移与当前日志列表副本"""
         if account_name:
             key = self._task_key(account_name, task_name)
-            return self._active_log_offsets.get(key, 0), list(self._active_logs.get(key, []))
+            return self._active_log_offsets.get(key, {}).get("value", 0), list(self._active_logs.get(key, []))
         for key in self._find_task_keys(task_name):
-            return self._active_log_offsets.get(key, 0), list(self._active_logs.get(key, []))
+            return self._active_log_offsets.get(key, {}).get("value", 0), list(self._active_logs.get(key, []))
         return 0, []
 
     def is_task_running(self, task_name: str, account_name: Optional[str] = None) -> bool:

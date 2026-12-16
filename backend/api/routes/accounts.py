@@ -150,10 +150,14 @@ class QrLoginPasswordResponse(BaseModel):
     username: Optional[str] = None
 
 
+class ListedAccount(AccountInfo):
+    task_count: int
+
+
 class AccountListResponse(BaseModel):
     """账号列表响应"""
 
-    accounts: list[AccountInfo]
+    accounts: list[ListedAccount]
     total: int
 
 
@@ -426,10 +430,14 @@ def list_accounts(current_user: User = Depends(get_current_user_readonly)):
     返回所有已保存会话对应的账号
     """
     try:
+        from backend.repositories.sign_task_config_repo import get_sign_task_config_repo
+
         accounts = get_telegram_service().list_accounts()
+        counts = get_sign_task_config_repo().count_by_account() if accounts else {}
 
         return AccountListResponse(
-            accounts=[AccountInfo(**acc) for acc in accounts], total=len(accounts)
+            accounts=[ListedAccount(**acc, task_count=counts.get(acc["name"], 0)) for acc in accounts],
+            total=len(accounts),
         )
 
     except Exception as e:
@@ -611,39 +619,18 @@ def _extract_last_bot_message(item: dict) -> str:
     if not isinstance(flow_logs, list):
         return ""
 
-    lines: list[str] = []
-    for raw in flow_logs:
-        if raw is None:
-            continue
-        text = str(raw).strip()
-        if not text:
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            line = re.sub(r"^\d{4}-\d{2}-\d{2}[^-]*-\s*", "", line)
-            if line:
-                lines.append(line)
-
-    if not lines:
-        return ""
-
-    for line in reversed(lines):
-        lower = line.lower()
-        if "text:" in lower:
-            idx = lower.find("text:")
-            value = line[idx + 5 :].strip()
-            if value:
-                return value
-
+    fallback = ""
     keywords = ("sign", "success", "failed", "reward", "points", "checkin")
-    for line in reversed(lines):
-        low = line.lower()
-        if any(keyword in low for keyword in keywords):
-            return line
-
-    return ""
+    for raw in reversed(flow_logs):
+        for line in reversed(str(raw or "").strip().splitlines()):
+            line = re.sub(r"^\d{4}-\d{2}-\d{2}[^-]*-\s*", "", line.strip())
+            lower = line.lower()
+            idx = lower.find("text:")
+            if idx >= 0 and (value := line[idx + 5 :].strip()):
+                return value
+            if not fallback and any(keyword in lower for keyword in keywords):
+                fallback = line
+    return fallback
 
 
 class ClearAccountLogsResponse(BaseModel):
@@ -667,29 +654,21 @@ def get_account_logs(
     history = sign_task_service.get_account_history_logs(account_name, limit=limit)
 
     logs = []
-    for i, item in enumerate(history[:limit]):
-        logs.append(
-            AccountLogItem(
-                id=i + 1,
-                account_name=account_name,
-                task_name=item.get("task_name", "未知任务"),
-                message=item.get("message")
-                or ("执行成功" if item.get("success") else "执行失败"),
-                success=item.get("success", False),
-                created_at=item.get("time", ""),
-                flow_event_counts=item.get("flow_event_counts") or {},
-                run_summary=item.get("run_summary") or {},
-            )
-        )
-
-    for idx, item in enumerate(history[:limit]):
-        if idx >= len(logs):
-            break
-        task_name = logs[idx].task_name or "Unknown Task"
-        success = bool(logs[idx].success)
-        logs[idx].summary = f"Task: {task_name} {'success' if success else 'failed'}"
-        logs[idx].bot_message = _extract_last_bot_message(item) or None
-
+    for i, item in enumerate(history):
+        task = item.get("task_name", "未知任务")
+        success = item.get("success", False)
+        logs.append(AccountLogItem(
+            id=i + 1,
+            account_name=account_name,
+            task_name=task,
+            message=item.get("message") or ("执行成功" if success else "执行失败"),
+            success=success,
+            created_at=item.get("time", ""),
+            flow_event_counts=item.get("flow_event_counts") or {},
+            run_summary=item.get("run_summary") or {},
+            summary=f"Task: {task or 'Unknown Task'} {'success' if success else 'failed'}",
+            bot_message=_extract_last_bot_message(item) or None,
+        ))
     return logs
 
 
@@ -730,21 +709,8 @@ def export_account_logs(
     from fastapi.responses import Response
 
     account_name = _valid_account_name(account_name)
-    history = sign_task_service.get_account_history_logs(account_name)
-
-    content = f"Account Logs for: {account_name}\n"
-    content += "=" * 40 + "\n\n"
-
-    for item in history:
-        time_str = item.get("time", "").replace("T", " ")[:19]
-        status = "SUCCESS" if item.get("success") else "FAILED"
-        content += f"[{time_str}] Task: {item.get('task_name')} | Status: {status}\n"
-        if item.get("message"):
-            content += f"Message: {item.get('message')}\n"
-        content += "-" * 20 + "\n"
-
     return Response(
-        content=content,
+        content=sign_task_service.export_account_logs(account_name),
         media_type="text/plain",
         headers={
             "Content-Disposition": 'attachment; filename="account_logs.txt"'

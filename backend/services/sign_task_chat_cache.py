@@ -30,9 +30,8 @@ def _get_client_factory():
 
 
 class SignTaskChatCacheService:
-    def __init__(self, signs_dir: Path, account_locks: Dict[str, object]):
+    def __init__(self, signs_dir: Path):
         self.signs_dir = signs_dir
-        self._account_locks = account_locks
         self._session_factory = get_session_local()
 
     def _cleanup_legacy_cache_file(self, account_name: str) -> None:
@@ -61,12 +60,9 @@ class SignTaskChatCacheService:
         return self._session_factory()
 
     def _resolve_cache_ttl_minutes(self, db, account_name: str) -> int:
-        session_row = (
-            db.query(AccountSession)
-            .filter(AccountSession.account_name == account_name)
-            .first()
-        )
-        ttl = getattr(session_row, "chat_cache_ttl_minutes", None)
+        ttl = db.query(AccountSession.chat_cache_ttl_minutes).filter_by(
+            account_name=account_name
+        ).scalar()
         if isinstance(ttl, int) and ttl > 0:
             return ttl
         return 1440
@@ -238,18 +234,19 @@ class SignTaskChatCacheService:
             )
 
             if q:
-                is_numeric = q.lstrip("-").isdigit() or q.startswith("-100")
+                is_numeric = q.removeprefix("-").isdigit()
                 if is_numeric:
                     base_query = base_query.filter(
                         cast(AccountChatCacheItem.chat_id, String).contains(q)
                     )
                 else:
-                    like_query = f"%{q}%"
+                    escaped = q.replace("/", "//").replace("%", "/%").replace("_", "/_")
+                    like_query = f"%{escaped}%"
                     base_query = base_query.filter(
                         or_(
-                            AccountChatCacheItem.title.ilike(like_query),
-                            AccountChatCacheItem.username.ilike(like_query),
-                            AccountChatCacheItem.first_name.ilike(like_query),
+                            AccountChatCacheItem.title.ilike(like_query, escape="/"),
+                            AccountChatCacheItem.username.ilike(like_query, escape="/"),
+                            AccountChatCacheItem.first_name.ilike(like_query, escape="/"),
                         )
                     )
 
@@ -316,10 +313,7 @@ class SignTaskChatCacheService:
         chats: List[Dict[str, Any]] = []
         logger = logging.getLogger("backend")
         try:
-            if account_name not in self._account_locks:
-                self._account_locks[account_name] = get_account_lock(account_name)
-
-            account_lock = self._account_locks[account_name]
+            account_lock = get_account_lock(account_name)
 
             async def _fetch_chats(active_client) -> List[Dict[str, Any]]:
                 local_chats: List[Dict[str, Any]] = []

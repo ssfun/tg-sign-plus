@@ -37,6 +37,7 @@ from backend.core.schema_migrator import upgrade_schema  # noqa: E402
 from backend.core.rate_limit import limiter  # noqa: E402
 import backend.models  # noqa: E402,F401
 from backend.scheduler import (  # noqa: E402
+    ScheduleError,
     _job_maintenance,
     init_scheduler,
     shutdown_scheduler,
@@ -68,6 +69,12 @@ app.state.startup_error = None
 # 注册速率限制
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(ScheduleError)
+async def schedule_unavailable(request: Request, exc: ScheduleError):
+    logging.getLogger("backend.scheduler").error("调度更新失败", exc_info=exc)
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 # 全局异常处理器
@@ -208,11 +215,16 @@ async def on_startup() -> None:
                 f"Delayed scheduler sync failed: {exc}"
             )
 
-    asyncio.create_task(_post_startup())
+    app.state.startup_task = asyncio.create_task(_post_startup())
 
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    app.state.ready = False
+    startup = getattr(app.state, "startup_task", None)
+    if startup and not startup.done():
+        startup.cancel()
+        await asyncio.gather(startup, return_exceptions=True)
     shutdown_scheduler()
     from backend.services.telegram import get_telegram_service
 

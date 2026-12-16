@@ -73,10 +73,8 @@ class SignTaskExecutor:
         *,
         workdir,
         active_logs: Dict[tuple[str, str], List[str]],
-        active_log_offsets: Dict[tuple[str, str], int],
+        active_log_offsets: Dict[tuple[str, str], Dict[str, int]],
         active_tasks: Dict[tuple[str, str], bool],
-        cleanup_tasks: Dict[tuple[str, str], asyncio.Task],
-        account_locks: Dict[str, asyncio.Lock],
         account_last_run_end: Dict[str, float],
         account_cooldown_seconds: int,
         get_task,
@@ -86,8 +84,6 @@ class SignTaskExecutor:
         self._active_logs = active_logs
         self._active_log_offsets = active_log_offsets
         self._active_tasks = active_tasks
-        self._cleanup_tasks = cleanup_tasks
-        self._account_locks = account_locks
         self._account_last_run_end = account_last_run_end
         self._account_cooldown_seconds = account_cooldown_seconds
         self._get_task = get_task
@@ -456,15 +452,12 @@ class SignTaskExecutor:
         if self._active_tasks.get(task_key, False):
             return self.task_already_running_result()
 
-        if account_name not in self._account_locks:
-            self._account_locks[account_name] = get_account_lock(account_name)
-        account_lock = self._account_locks[account_name]
-
+        account_lock = get_account_lock(account_name)
         self._active_tasks[task_key] = True
         self._active_logs[task_key] = []
-        self._active_log_offsets[task_key] = 0
         task_run_id = uuid.uuid4().hex
         active_log_offset_ref = {"value": 0}
+        self._active_log_offsets[task_key] = active_log_offset_ref
         flow_items: List[Dict[str, Any]] = []
         flow_logger = TaskFlowLogger(
             self._active_logs[task_key],
@@ -556,7 +549,7 @@ class SignTaskExecutor:
 
             last_end = self._account_last_run_end.get(account_name)
             if last_end:
-                gap = time.time() - last_end
+                gap = time.monotonic() - last_end
                 wait_seconds = self._account_cooldown_seconds - gap
                 if wait_seconds > 0:
                     flow_logger.append(
@@ -872,8 +865,8 @@ class SignTaskExecutor:
             logging.getLogger("backend").error(error_msg)
         finally:
             cleanup_deferred_cancelled = False
-            self._active_log_offsets[task_key] = active_log_offset_ref["value"]
-            self._account_last_run_end[account_name] = time.time()
+            if account_lock_acquired:
+                self._account_last_run_end[account_name] = time.monotonic()
             if signer is not None:
                 cleanup_timeout_seconds = self.client_cleanup_timeout_seconds()
                 cleanup_meta = {
@@ -1004,14 +997,10 @@ class SignTaskExecutor:
                     error=error_msg,
                 )
 
-            self._active_tasks[task_key] = False
+            self._active_tasks.pop(task_key, None)
             self._active_logs.pop(task_key, None)
             self._active_log_offsets.pop(task_key, None)
 
-            old_cleanup_task = self._cleanup_tasks.get(task_key)
-            if old_cleanup_task and not old_cleanup_task.done():
-                old_cleanup_task.cancel()
-            self._cleanup_tasks.pop(task_key, None)
             if cleanup_deferred_cancelled:
                 raise asyncio.CancelledError
 

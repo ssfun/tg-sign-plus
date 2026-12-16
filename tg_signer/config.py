@@ -228,8 +228,8 @@ class SignAction(BaseModel):
 
     @validator("action", pre=True)
     def reject_bool_action(cls, value):
-        if isinstance(value, bool):
-            raise ValueError("动作类型必须为数字")
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+            raise ValueError("动作类型必须为整数")
         return value
 
 

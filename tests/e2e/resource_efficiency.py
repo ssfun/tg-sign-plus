@@ -571,6 +571,46 @@ async def event_wait():
     )
 
 
+async def cancel_rescue():
+    from tg_signer.config import SignChatV3
+
+    started, released = asyncio.Event(), asyncio.Event()
+    sends = []
+
+    class TelegramHistory:
+        calls = 0
+
+        async def get_chat_history(self, chat_id, limit):
+            self.calls += 1
+            if self.calls == 1:
+                return
+            started.set()
+            try:
+                await asyncio.Event().wait()
+                yield None
+            finally:
+                released.set()
+
+    async def send(*args):
+        sends.append(args)
+        return SimpleNamespace(id=1, date=None)
+
+    chat = SignChatV3.parse_obj({
+        "chat_id": 123, "event_history_limit": 1, "event_history_rescue_interval": .2,
+        "actions": [{"action": 1, "text": "/sign"}, {"action": 9, "keywords": ["done"]}],
+    })
+    runner = SignEventRunner(chat=chat, app=TelegramHistory(), send_message=send, send_dice=send,
+                             request_callback_answer=None, get_ai_tools=None, log=lambda *a, **kw: None)
+    pending = asyncio.create_task(runner.run())
+    await asyncio.wait_for(started.wait(), 2)
+    pending.cancel()
+    await asyncio.gather(pending, return_exceptions=True)
+    assert pending.cancelled()
+    await asyncio.wait_for(released.wait(), .5)
+    assert not runner.history_scan_lock.locked() and len(sends) == 1
+    receipts["rescue_cancelled"] = {"released": True, "sends": len(sends)}
+
+
 async def ai_lifecycle():
     # Failure scenarios are recorded in resource_efficiency_scenarios.txt.
     # Isolate only worker scheduling/Telegram and the external AI transport.
@@ -720,6 +760,7 @@ with patch("pyrogram.Client", FakeTelegram):
             with TestClient(app) as client:
                 run_http(client)
             asyncio.run(event_wait())
+            asyncio.run(cancel_rescue())
             asyncio.run(ai_lifecycle())
             receipts["passed"] = True
         finally:

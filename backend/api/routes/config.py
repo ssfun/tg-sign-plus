@@ -10,6 +10,7 @@ from pydantic import BaseModel, StrictBool
 
 from backend.core.auth import get_current_user_readonly
 from backend.models.user import User
+from backend.scheduler import ScheduleError
 from backend.services.config import get_config_service
 from backend.services.sign_tasks import SignTaskService, get_sign_task_service
 
@@ -109,7 +110,6 @@ def export_sign_task(
 async def import_sign_task(
     request: ImportTaskRequest,
     current_user: User = Depends(get_current_user_readonly),
-    sign_task_service: SignTaskService = Depends(get_sign_task_service),
 ):
     try:
         service = get_config_service()
@@ -125,16 +125,12 @@ async def import_sign_task(
         data = json.loads(request.config_json)
         final_task_name = request.task_name or data.get("task_name", "imported_task")
 
-        from backend.scheduler import sync_jobs
-
-        await sync_jobs()
-
         return ImportTaskResponse(
             success=True,
             task_name=final_task_name,
             message=f"Task {final_task_name} imported",
         )
-    except HTTPException:
+    except (ScheduleError, HTTPException):
         raise
     except Exception as e:
         raise HTTPException(
@@ -165,7 +161,6 @@ def export_all_configs(current_user: User = Depends(get_current_user_readonly)):
 async def import_all_configs(
     request: ImportAllRequest,
     current_user: User = Depends(get_current_user_readonly),
-    sign_task_service: SignTaskService = Depends(get_sign_task_service),
 ):
     try:
         result = get_config_service().import_all_configs(
@@ -181,10 +176,6 @@ async def import_all_configs(
             message_parts.append(f"settings imported: {result['settings_imported']}")
 
         message = "; ".join(message_parts) if message_parts else "No config imported"
-
-        from backend.scheduler import sync_jobs
-
-        await sync_jobs()
 
         return ImportAllResponse(
             signs_imported=int(result.get("signs_imported", 0)),
@@ -207,20 +198,21 @@ async def delete_sign_task(
     sign_task_service: SignTaskService = Depends(get_sign_task_service),
 ):
     try:
-        success = get_config_service().delete_sign_config(
-            task_name, account_name=account_name
-        )
+        if not account_name:
+            task = get_config_service().get_sign_config(task_name)
+            if not task:
+                raise HTTPException(status_code=404, detail="Task not found")
+            account_name = task["account_name"]
+        success = await sign_task_service.delete_task_and_sync(task_name, account_name)
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Task {task_name} not found",
             )
 
-        from backend.scheduler import sync_jobs
-
-        await sync_jobs()
-
         return {"success": True, "message": f"Task {task_name} deleted"}
+    except ScheduleError:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:

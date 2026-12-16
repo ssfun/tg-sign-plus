@@ -35,3 +35,21 @@ Browser through ego-browser, after implementation:
 - Closing/switching phone login cancels the matching server session, including late start responses; verification in flight cannot update a closed/replaced dialog.
 
 Run the complete E2E at the end. Preserve JSON metrics, SQL counts, lifecycle receipts and browser screenshots as repeatable artifacts. No real Telegram messages or production database mutations.
+- Cancelling an event run during an in-flight history rescue must release the
+  history lock, terminate the Telegram iterator and prevent any further sends.
+
+Review regressions (before implementation):
+- In-flight range jobs survive identical single and bulk imports. Changed windows
+  invalidate old timers and get a replacement within the remaining active window.
+- Rebuilding the scheduler must retain a pending plan across midnight and reject
+  a duplicate execution when the authoritative run is newer than the cache.
+- A failed scheduler write on create, update, enable or import must not persist the
+  new config. Partial changes and database commit failures must restore old jobs.
+- A database error while caching last_run must not discard the authoritative
+  history entry or its retention work. Verify the latest result over HTTP and PG.
+- Concurrent SQLite clear and edit must preserve the edit without resurrecting
+  last_run. Force the overlap using independent connections to the same WAL file.
+- Corrupt summaries split across multiple tasks must recover in bounded queries.
+- Equal timestamps must remain individually selectable after a history refresh.
+- A completed mutation from account A must never abort or replace B's list, even
+  when its callback resumes after the route switches to B.

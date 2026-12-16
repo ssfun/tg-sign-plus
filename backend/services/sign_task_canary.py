@@ -268,21 +268,18 @@ def generate_event_engine_diagnostic_report(
         if isinstance(task, dict)
     ]
 
+    by_key = {(t.get("account_name") or account_name or "", t["name"]): t for t in tasks}
+    reports = {key: [] for key in by_key}
+    if tasks:
+        for key, entry in history_repo.diagnostic_entries(account_name, history_limit):
+            if key in by_key:
+                reports[key].append(_entry_summary(
+                    entry=entry, task=by_key[key], now=now, max_age_hours=max_age_hours,
+                ))
+
     target_reports: list[Dict[str, Any]] = []
-    for task in tasks:
-        task_name = task.get("name") or ""
-        task_account = task.get("account_name") or account_name or ""
-        entries = history_repo.load_entries(task_name, task_account)
-        run_reports = [
-            _entry_summary(
-                entry=entry,
-                task=task,
-                now=now,
-                max_age_hours=max_age_hours,
-            )
-            for entry in entries[:history_limit]
-            if isinstance(entry, dict)
-        ]
+    for (task_account, task_name), task in by_key.items():
+        run_reports = reports[(task_account, task_name)]
         latest_status = run_reports[0]["status"] if run_reports else "missing"
         latest_time = run_reports[0].get("time") if run_reports else ""
         latest_event_counts = run_reports[0].get("event_counts") if run_reports else {}

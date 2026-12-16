@@ -6,10 +6,14 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from backend.core.config import get_settings
+from backend.core.validators import validate_account_name, validate_panel_task_name
+from backend.repositories.sign_task_config_repo import TaskConflict, get_sign_task_config_repo
+from backend.scheduler import ScheduleError, task_job_change
 from backend.services.sign_task_event_presets import (
     normalize_event_task_config,
     validate_writable_event_task_config,
@@ -23,8 +27,6 @@ class ConfigService:
     """配置管理服务类"""
 
     def __init__(self):
-        from backend.repositories.sign_task_config_repo import get_sign_task_config_repo
-
         self.workdir = settings.resolve_workdir()
         self._sign_config_repo = get_sign_task_config_repo()
 
@@ -85,8 +87,7 @@ class ConfigService:
 
     def list_sign_tasks(self) -> List[str]:
         """获取所有签到任务名称列表"""
-        tasks = [item["name"] for item in self._sign_config_repo.list_configs()]
-        return sorted(list(set(tasks)))  # 去重并排序
+        return self._sign_config_repo.task_names()
 
     def has_sign_config(self, task_name: str, account_name: Optional[str] = None) -> bool:
         """检查签到任务配置是否存在"""
@@ -99,6 +100,10 @@ class ConfigService:
         task = self._sign_config_repo.get_config(task_name, account_name)
         if not task:
             return None
+        return self._export_config(task)
+
+    @staticmethod
+    def _export_config(task: dict) -> dict:
         config = {
             "_version": 3,
             "account_name": task.get("account_name", ""),
@@ -107,6 +112,7 @@ class ConfigService:
             "sign_interval": task.get("sign_interval", 1),
             "retry_count": task.get("retry_count", 0),
             "engine": "event",
+            "enabled": task.get("enabled", True),
             "chats": task.get("chats", []),
             "execution_mode": task.get("execution_mode", "fixed"),
             "range_start": task.get("range_start", ""),
@@ -117,16 +123,23 @@ class ConfigService:
             config["last_run"] = task["last_run"]
         return config
 
-    def save_sign_config(self, task_name: str, config: Dict) -> bool:
+    def save_sign_config(self, task_name: str, config: Dict, *, create_only: bool = False) -> bool:
         """保存签到任务配置"""
         account_name = config.get("account_name", "")
         if not account_name:
             return False
         try:
-            validate_writable_event_task_config(config)
-            config = normalize_event_task_config(config)
-            self._sign_config_repo.save_config(task_name, account_name, config)
+            validate_account_name(account_name)
+            validate_panel_task_name(task_name)
+            config = validate_writable_event_task_config(config)
+            config.pop("last_run", None)
+            with task_job_change(account_name, task_name) as schedule:
+                self._sign_config_repo.save_config(
+                    task_name, account_name, config, create_only=create_only, schedule=schedule
+                )
             return True
+        except (TaskConflict, ScheduleError):
+            raise
         except Exception:
             return False
 
@@ -189,7 +202,7 @@ class ConfigService:
             data = json.loads(json_str)
 
             # 验证数据格式
-            if "config" not in data:
+            if not isinstance(data, dict) or not isinstance(data.get("config"), dict):
                 return False
 
             # 确定任务名称
@@ -220,9 +233,7 @@ class ConfigService:
             task_name = task.get("name")
             if not task_name:
                 continue
-            config = self.get_sign_config(task_name, task.get("account_name"))
-            if not config:
-                continue
+            config = self._export_config(task)
             config.pop("last_run", None)
             account_name = config.get("account_name") or task.get("account_name")
             key = f"{task_name}@{account_name}" if account_name else task_name
@@ -252,13 +263,18 @@ class ConfigService:
         try:
             data = json.loads(json_str)
 
-            # 导入签到任务
+            if not isinstance(data, dict) or not isinstance(data.get("signs", {}), dict) or not isinstance(data.get("settings", {}), dict):
+                result["errors"].append("Invalid backup structure")
+                return result
             for key, config in data.get("signs", {}).items():
+                if not isinstance(config, dict):
+                    result["errors"].append(f"Invalid task config: {key}")
+                    continue
                 task_name = config.get("name")
                 account_name = config.get("account_name")
 
                 if "@" in key:
-                    parsed_task_name, parsed_account_name = key.split("@", 1)
+                    parsed_task_name, parsed_account_name = key.rsplit("@", 1)
                 else:
                     parsed_task_name, parsed_account_name = key, None
 
@@ -271,11 +287,22 @@ class ConfigService:
                 if account_name:
                     config["account_name"] = account_name
 
-                if not overwrite and self.has_sign_config(task_name, account_name):
+                try:
+                    validate_panel_task_name(task_name)
+                    validate_account_name(account_name)
+                except ValueError as exc:
+                    result["errors"].append(f"{key}: {exc}")
+                    continue
+                try:
+                    saved = self.save_sign_config(task_name, config, create_only=not overwrite)
+                except TaskConflict:
                     result["signs_skipped"] += 1
                     continue
+                except ScheduleError as exc:
+                    result["errors"].append(f"{key}: {exc}")
+                    continue
 
-                if self.save_sign_config(task_name, config):
+                if saved:
                     result["signs_imported"] += 1
                 else:
                     result["errors"].append(f"Failed to import sign task: {task_name}")
@@ -286,7 +313,8 @@ class ConfigService:
             # 导入全局设置
             if "global" in settings_data:
                 try:
-                    self.save_global_settings(settings_data["global"])
+                    if not self.save_global_settings(settings_data["global"]):
+                        raise ValueError("全局设置未保存")
                     result["settings_imported"] += 1
                 except Exception as e:
                     result["errors"].append(f"Failed to import global settings: {e}")
@@ -299,7 +327,10 @@ class ConfigService:
                     # 当前 export_ai_config 直接读取文件，应该包含完整 key（文件里是明文）。前端展示才 mask。
                     # 所以这里导出的是完整 key，可以直接导入。
                     if ai_conf.get("api_key"):
-                        self.save_ai_config(ai_conf["api_key"], ai_conf.get("base_url"), ai_conf.get("model"))
+                        if not self.save_ai_config(
+                            ai_conf["api_key"], ai_conf.get("base_url"), ai_conf.get("model")
+                        ):
+                            raise ValueError("AI 设置未保存")
                         result["settings_imported"] += 1
                 except Exception as e:
                     result["errors"].append(f"Failed to import AI config: {e}")
@@ -309,8 +340,9 @@ class ConfigService:
                 try:
                     tg_conf = settings_data["telegram"]
                     if tg_conf.get("is_custom") and tg_conf.get("api_id") and tg_conf.get("api_hash"):
-                         self.save_telegram_config(str(tg_conf["api_id"]), tg_conf["api_hash"])
-                         result["settings_imported"] += 1
+                        if not self.save_telegram_config(str(tg_conf["api_id"]), tg_conf["api_hash"]):
+                            raise ValueError("Telegram 设置未保存")
+                        result["settings_imported"] += 1
                 except Exception as e:
                     result["errors"].append(f"Failed to import Telegram config: {e}")
 
@@ -432,8 +464,16 @@ class ConfigService:
         Returns:
             是否成功保存
         """
+        if not isinstance(settings, dict):
+            raise ValueError("全局设置必须是对象")
         merged = dict(self.get_global_settings())
         merged.update(settings)
+        days = merged.get("log_retention_days")
+        if type(days) is not int or not 0 <= days < date.today().toordinal() - 1:
+            raise ValueError("日志保留天数必须为有效的非负整数，0 表示永久保留")
+        interval = merged.get("sign_interval")
+        if interval is not None and (type(interval) is not int or interval < 0):
+            raise ValueError("签到间隔必须为非负整数或留空")
 
         data_dir_value = merged.get("data_dir")
         if isinstance(data_dir_value, str):

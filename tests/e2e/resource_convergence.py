@@ -144,6 +144,8 @@ def run_http():
             assert len(set(pages)) == 200
             response = http.get("/api/sign-tasks/chats/acct00/search?q=Chat%20199")
             assert response.json()["items"][0]["id"] == 200
+            for term in ("%25", "_", "Chat%2F"):
+                assert http.get(f"/api/sign-tasks/chats/acct00/search?q={term}").json()["total"] == 0
             receipts["pagination"] = {"pages": 4, "items_per_page": 50, "unique_ids": len(set(pages))}
 
             lock = get_account_lock("acct00")
@@ -241,6 +243,19 @@ else:
     from fastapi.staticfiles import StaticFiles
     from starlette.routing import Mount
     import uvicorn
+    from backend.models.sign_task_config import SignTaskConfig
+    from backend.models.sign_task_run import SignTaskRun
+
+    with get_session_local().begin() as db:
+        for account, task in (("acct00", "First account"), ("acct24", "Second account")):
+            db.add(SignTaskConfig(account_name=account, task_name=task, enabled=False,
+                                  sign_at="0 6 1 1 *", config_json=json.dumps({
+                                      "chats":[{"chat_id":123,"actions":[{"action":1,"text":"test"}]}]
+                                  })))
+        stamp = datetime.utcnow()
+        for message in ("earlier row", "later row"):
+            db.add(SignTaskRun(account_name="acct00", task_name="First account",
+                               created_at=stamp, success=True, message=message))
     controls = {"search_delay": 0.0, "fail_refresh": False, "requests": []}
 
     @app.middleware("http")
@@ -265,5 +280,11 @@ else:
     main.WEB_DIR = ROOT / "frontend" / "out"
     app.router.routes.insert(0, Mount("/_next", app=StaticFiles(directory=main.WEB_DIR / "_next")))
     (args.output / "browser-session.json").write_text(json.dumps({"token": token}))
-    with patch("backend.services.sign_task_chat_cache._get_client_factory", return_value=transport_factory):
+    # Browser login triggers an automatic status check. Keep it offline as well.
+    async def synthetic_status(account_name, **kwargs):
+        return {"account_name": account_name, "ok": True, "status": "connected", "message": "synthetic"}
+
+    with patch("backend.services.sign_task_chat_cache._get_client_factory", return_value=transport_factory), \
+            patch.object(service, "run_task_with_logs", return_value={"success": True}), \
+            patch.object(telegram.get_telegram_service(), "check_account_status", synthetic_status):
         uvicorn.run(app, host="127.0.0.1", port=args.serve)

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect } from 'react';
+import { usePreference } from './use-preference';
 
 type Language = 'zh' | 'en';
 
@@ -637,19 +638,8 @@ interface LanguageContextType {
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
-    const [language, setLangState] = useState<Language>('zh');
-
-    useEffect(() => {
-        const savedLang = localStorage.getItem('tg-signer-lang') as Language | null;
-        if (savedLang === 'zh' || savedLang === 'en') {
-            setLangState(savedLang);
-        }
-    }, []);
-
-    const setLanguage = (lang: Language) => {
-        setLangState(lang);
-        localStorage.setItem('tg-signer-lang', lang);
-    };
+    const [language, setLanguage] = usePreference<Language>("tg-signer-lang", ["zh", "en"], "zh");
+    useEffect(() => { document.documentElement.lang = language; }, [language]);
 
     const t = (key: string) => {
         return translations[language][key] || key;

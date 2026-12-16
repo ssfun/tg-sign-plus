@@ -31,13 +31,6 @@ class TaskFlowLogger:
             return datetime.now().isoformat()
 
     @staticmethod
-    def _short_ts(iso_ts: str) -> str:
-        try:
-            return datetime.fromisoformat(iso_ts).strftime("%Y-%m-%d %H:%M:%S")
-        except Exception:
-            return iso_ts
-
-    @staticmethod
     def _normalize_meta(meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         if not isinstance(meta, dict):
             return {}
@@ -71,7 +64,8 @@ class TaskFlowLogger:
         }
         self._flow_items.append(item)
         if visible:
-            self._text_logs.append(f"{self._short_ts(ts)} - {text}")
+            short_ts = ts[:19].replace("T", " ")
+            self._text_logs.append(f"{short_ts} - {text}")
         while len(self._text_logs) > self._max_lines:
             self._text_logs.pop(0)
             self._offset_ref["value"] += 1

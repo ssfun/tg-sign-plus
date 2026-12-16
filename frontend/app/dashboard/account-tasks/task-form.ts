@@ -46,6 +46,38 @@ export type TaskFormState = {
 export const isValidWaitSeconds = (seconds: number): boolean => Number.isInteger(seconds) && seconds >= 1 && seconds <= 300;
 
 export const defaultTaskAction = (): TaskFormAction => ({ action: 1, text: "" });
+export function initialTaskForm(mode: TaskFormState["execution_mode"]): TaskFormState {
+    return {
+        name: "",
+        sign_at: "0 6 * * *",
+        random_minutes: 0,
+        retry_count: 0,
+        chat_id: 0,
+        chat_id_manual: "",
+        chat_name: "",
+        actions: [defaultTaskAction()],
+        delete_after: undefined,
+        event_timeout: undefined,
+        event_retries: undefined,
+        event_retry_wait: undefined,
+        event_history_limit: undefined,
+        event_history_failure_threshold: undefined,
+        event_history_rescue_interval: undefined,
+        event_history_rpc_timeout: undefined,
+        event_history_result_max_age: undefined,
+        event_action_timeout: undefined,
+        event_send_timeout: undefined,
+        event_media_timeout: undefined,
+        event_ai_timeout: undefined,
+        event_callback_timeout: undefined,
+        event_callback_retries: undefined,
+        event_ai_fallback: undefined,
+        execution_mode: mode,
+        range_start: "09:00",
+        range_end: "18:00",
+    };
+}
+
 export const toSuccessKeywords = (value: string) => value.split("#").map((item) => item.trim()).filter(Boolean);
 export const normalizeTaskActions = (actions: TaskFormAction[]): SignTaskAction[] => actions.map((action) => {
     if (isSuccessAssertionAction(action)) {

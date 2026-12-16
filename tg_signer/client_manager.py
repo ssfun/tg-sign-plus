@@ -4,14 +4,12 @@ import asyncio
 import logging
 import os
 import pathlib
-import random
 from collections import defaultdict
 from dataclasses import dataclass, asdict
 from typing import Union
 from urllib import parse
 
 from pyrogram import Client as BaseClient
-from pyrogram.methods.utilities.idle import idle
 from pyrogram.session import Session
 
 try:

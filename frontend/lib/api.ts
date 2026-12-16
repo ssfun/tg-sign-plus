@@ -203,6 +203,7 @@ export interface QrLoginPasswordResponse {
 }
 
 export interface AccountInfo {
+  task_count?: number;
   name: string;
   session_file: string;
   exists: boolean;
@@ -1096,12 +1097,12 @@ export interface ChatCacheResponse {
   count: number;
 }
 
-export async function listSignTasks(accountName?: string, forceRefresh?: boolean): Promise<SignTask[]> {
+export async function listSignTasks(accountName?: string, forceRefresh?: boolean, signal?: AbortSignal): Promise<SignTask[]> {
   const params = new URLSearchParams();
   if (accountName) params.append('account_name', accountName);
   if (forceRefresh) params.append('force_refresh', 'true');
   const url = `/sign-tasks${params.toString() ? `?${params.toString()}` : ''}`;
-  return request<SignTask[]>(url);
+  return request<SignTask[]>(url, { signal });
 }
 
 export const getSignTask = (name: string, accountName?: string) => {
@@ -1216,10 +1217,10 @@ export interface SchedulerStatus {
   sign_tasks: SchedulerSignTaskStatus[];
 }
 
-export const getSchedulerStatus = (accountName?: string) => {
+export const getSchedulerStatus = (accountName?: string, signal?: AbortSignal) => {
   const params = new URLSearchParams();
   if (accountName) params.append("account_name", accountName);
-  return request<SchedulerStatus>(`/sign-tasks/scheduler/status${params.toString() ? `?${params.toString()}` : ""}`);
+  return request<SchedulerStatus>(`/sign-tasks/scheduler/status${params.toString() ? `?${params.toString()}` : ""}`, { signal });
 };
 
 export interface SignTaskFlowItem {
@@ -1247,6 +1248,7 @@ export interface SignTaskDiagnostics {
 }
 
 export interface SignTaskHistoryItem {
+  id?: number;
   time: string;
   success: boolean;
   message?: string;

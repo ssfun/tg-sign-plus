@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from typing import Dict, List, Optional
-from zoneinfo import ZoneInfo
 
 from tg_signer.ai_tools import OpenAIConfig
 from tg_signer.core import UserSigner
@@ -12,7 +10,6 @@ from backend.services.sign_task_event_presets import (
     normalize_event_task_config,
     validate_writable_event_task_config,
 )
-from backend.services.sign_task_log_handler import TaskLogHandler
 
 
 class BackendUserSigner(UserSigner):
@@ -129,17 +126,12 @@ class BackendUserSigner(UserSigner):
         if not payload:
             config = self.reconfig()
         else:
-            payload = dict(payload)
-            payload.pop("name", None)
-            normalized_payload = normalize_event_task_config(payload)
-            if normalized_payload != payload:
-                self._get_config_repo().save_config(
-                    self.task_name, self._account, normalized_payload
-                )
-                payload = normalized_payload
-            config, from_old = cfg_cls.load(payload)
-            if from_old:
-                self.write_config(config)
+            # The worker model omits panel fields such as enabled and range_start.
+            # Persisting its representation during a read would reset those fields.
+            loaded = cfg_cls.load(normalize_event_task_config(payload))
+            if loaded is None:
+                raise ValueError(f"任务配置无效: {self.task_name}")
+            config, _ = loaded
         self.config = config
         return config
 
@@ -156,8 +148,7 @@ class BackendUserSigner(UserSigner):
         if not isinstance(payload, dict):
             raise ValueError("任务配置必须为 JSON 对象")
         payload["account_name"] = self._account
-        validate_writable_event_task_config(payload)
-        payload = normalize_event_task_config(payload)
+        payload = validate_writable_event_task_config(payload)
         self._get_config_repo().save_config(self.task_name, self._account, payload)
         self.config = None
 

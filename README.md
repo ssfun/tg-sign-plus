@@ -191,6 +191,10 @@ npm run build
 
 任务编辑器支持切换编辑多会话任务，保存时保留全部会话。超时、历史扫描和 AI 兜底参数位于“高级设置”，通常无需修改。执行状态暂时无法读取时，页面会保留监控并自动重试。
 
+同一账号内的任务名必须唯一。创建重名任务会返回 HTTP 409。不同账号可以使用同名任务，按名称读取或编辑这类任务时请传入 `account_name`，否则会返回 HTTP 409。完整备份保留自动调度开关，旧备份缺少 `enabled` 时沿用默认启用行为。
+
+覆盖导入已启用的范围任务时，时间窗口未变且原计划仍有效，就保留原执行时间。若修改后的窗口当前已生效且任务尚未执行，调度器会在剩余时间内重新选取执行时间。调度注册失败时，该任务的配置变更会撤销。单任务接口返回 HTTP 503，批量导入逐项处理并在 `errors` 中列出失败项。
+
 健康检查端点：
 
 - `/health`、`/healthz`：进程存活即返回 200。
@@ -360,7 +364,7 @@ Checks 会在 Python 3.10/3.12 上运行该验收并上传结果。PostgreSQL �
 ### 调度模式
 
 - `execution_mode: fixed`：使用 `sign_at`。支持 5 位 Cron、6 位 Cron，以及 `HH:MM`/`HH:MM:SS`。
-- `execution_mode: range`：使用 `range_start` 和 `range_end`，每天在时间窗口内预先随机一个执行时间；计划时间会持久化并在服务重启后恢复。此模式下 `sign_at` 仅作为每日触发基准。
+- `execution_mode: range`：使用 `range_start` 和 `range_end`，每天从窗口开始时间触发，随机选取窗口内的执行时间。支持跨午夜窗口，计划时间会持久化并在服务重启后恢复。
 - `random_seconds`：每次实际执行前附加的随机延迟；立即执行、固定调度和范围调度都会生效。
 - `sign_interval`：同一任务多个 chat 连续执行时的间隔秒数。
 - `retry_count`：任务失败后的外层重试次数。
@@ -441,36 +445,14 @@ tg-sign-plus/
 
 ## 开发验证
 
-```bash
-# Python 静态检查
-ruff check .
-
-# Python 测试（仅维护者本地存在 tests/ 时可用，该目录不纳入 Git 跟踪）
-pytest
-
-# 前端生产构建
-cd frontend
-npm ci
-npm run build
-```
-
-## 许可证与致谢
-
-本项目采用 [BSD-3-Clause License](LICENSE)。
-
-- [tg-signer](https://github.com/amchii/tg-signer) by [amchii](https://github.com/amchii)
-- [TG-SignPulse](https://github.com/akasls/TG-SignPulse) by [akasls](https://github.com/akasls)
-- [Kurigram](https://github.com/KurimuzonAkuma/kurigram)
-- [FastAPI](https://fastapi.tiangolo.com/)
-- [Next.js](https://nextjs.org/)
-
-## 自动校验
-
 PR、push 和镜像发布前会运行 Python 3.10/3.12 后端回归测试，以及前端 ESLint、TypeScript、Vitest 和生产构建。`tests/` 已纳入版本控制。
 
 ```bash
 pip install -e . pytest pytest-asyncio ruff
 python -m pytest -q
+python tests/e2e/resource_efficiency.py --output /tmp/resource-e2e
+python tests/e2e/resource_convergence.py --output /tmp/resource-e2e/convergence
+python tests/e2e/panel_scale.py --output /tmp/resource-e2e/scale
 ruff check --select E9,F821,F822,F823 backend tg_signer tg_signer_contracts tests
 cd frontend
 npm ci
@@ -481,3 +463,15 @@ npm run build
 ```
 
 密钥文件无法读取、生成或保存时，后端会拒绝启动；请修复数据目录权限或配置 `APP_SECRET_KEY`。旧版公开默认密钥和空密钥不再接受。
+
+面板性能对照、查询次数和复测步骤见[性能验证说明](tests/e2e/panel_scale.md)。Checks 工作流会按 Python 版本上传 E2E 的 JSON 结果。
+
+## 许可证与致谢
+
+本项目采用 [BSD-3-Clause License](LICENSE)。
+
+- [tg-signer](https://github.com/amchii/tg-signer) by [amchii](https://github.com/amchii)
+- [TG-SignPulse](https://github.com/akasls/TG-SignPulse) by [akasls](https://github.com/akasls)
+- [Kurigram](https://github.com/KurimuzonAkuma/kurigram)
+- [FastAPI](https://fastapi.tiangolo.com/)
+- [Next.js](https://nextjs.org/)

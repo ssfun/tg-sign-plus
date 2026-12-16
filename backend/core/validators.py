@@ -37,11 +37,20 @@ def validate_account_name(name: str) -> str:
     if not name or not isinstance(name, str):
         raise ValidationError("账号名不能为空")
 
-    if not ACCOUNT_NAME_PATTERN.match(name):
+    if not ACCOUNT_NAME_PATTERN.fullmatch(name):
         raise ValidationError(
             "账号名只能包含字母、数字、下划线和连字符，长度 1-64"
         )
 
+    return name
+
+
+def validate_panel_task_name(name: str) -> str:
+    """Web tasks allow Unicode and @. Both databases must accept the same names."""
+    if not isinstance(name, str) or not name.strip() or name in {".", ".."}:
+        raise ValidationError("任务名称不能为空或路径片段")
+    if len(name) > 100 or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+        raise ValidationError("任务名最多 100 个字符，不能包含路径分隔符或非法字符")
     return name
 
 

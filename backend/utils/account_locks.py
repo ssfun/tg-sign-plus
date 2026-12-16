@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Dict
+from weakref import WeakValueDictionary
 
-_ACCOUNT_LOCKS: Dict[str, asyncio.Lock] = {}
+_ACCOUNT_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
 def get_account_lock(account_name: str) -> asyncio.Lock:

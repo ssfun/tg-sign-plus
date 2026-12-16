@@ -1,272 +1,256 @@
-"""
-SignTask 配置存储层抽象。
-
-当前版本仅保留数据库签到任务配置存储实现。
-"""
+"""Account-scoped task configuration and cached run metadata."""
 
 from __future__ import annotations
 
-import abc
 import json
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from collections.abc import Callable
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+
+from backend.models.sign_task_config import SignTaskConfig
+from backend.models.sign_task_run import SignTaskRun
 from backend.services.sign_task_run_summary import compact_run_entry
 
-
-class SignTaskConfigRepo(abc.ABC):
-    """SignTask 配置存储抽象基类"""
-
-    @abc.abstractmethod
-    def list_configs(
-        self, account_name: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        ...
-
-    @abc.abstractmethod
-    def get_config(
-        self, task_name: str, account_name: Optional[str] = None
-    ) -> Optional[Dict[str, Any]]:
-        ...
-
-    @abc.abstractmethod
-    def save_config(
-        self, task_name: str, account_name: str, config: Dict[str, Any]
-    ) -> None:
-        ...
-
-    @abc.abstractmethod
-    def delete_config(
-        self, task_name: str, account_name: Optional[str] = None
-    ) -> bool:
-        ...
-
-    @abc.abstractmethod
-    def update_last_run(
-        self, task_name: str, account_name: str, last_run: Dict[str, Any]
-    ) -> None:
-        ...
-
-    @abc.abstractmethod
-    def clear_last_run(self, task_name: str, account_name: str) -> None:
-        ...
-
-    @abc.abstractmethod
-    def update_next_scheduled_at(
-        self, task_name: str, account_name: str, next_scheduled_at: datetime | None
-    ) -> None:
-        ...
-
-    @abc.abstractmethod
-    def set_enabled(self, task_name: str, account_name: str, enabled: bool) -> None:
-        ...
+Schedule = Callable[[dict], datetime | None]
 
 
-class DatabaseSignTaskConfigRepo(SignTaskConfigRepo):
-    """基于数据库 sign_task_configs 表的存储"""
+class TaskConflict(ValueError):
+    """A task name is ambiguous or already taken within the account."""
 
+
+def _task(db, task_name, account_name, *, lock=False):
+    query = db.query(SignTaskConfig).filter_by(task_name=task_name)
+    if account_name:
+        query = query.filter_by(account_name=account_name)
+    if lock:
+        query = query.with_for_update()
+    rows = query.limit(2).all()
+    if len(rows) > 1:
+        raise TaskConflict("多个账号存在同名任务，请指定 account_name")
+    return rows[0] if rows else None
+
+
+def _cache(row, summary):
+    config = json.loads(row.config_json or "{}")
+    if summary is None:
+        if "last_run" not in config:
+            return
+        del config["last_run"]
+    else:
+        config["last_run"] = summary
+    row.config_json = json.dumps(config, ensure_ascii=False)
+
+
+def set_cached_run(db, task_name, account_name, summary):
+    row = (
+        db.query(SignTaskConfig)
+        .filter_by(
+            task_name=task_name,
+            account_name=account_name,
+        )
+        .with_for_update()
+        .first()
+    )
+    if row is not None:
+        _cache(row, summary)
+
+
+def clear_cached_runs(db, account_name):
+    rows = db.query(SignTaskConfig).filter_by(account_name=account_name).with_for_update()
+    for row in rows:
+        _cache(row, None)
+
+
+class DatabaseSignTaskConfigRepo:
     def __init__(self, session_factory):
         self._session_factory = session_factory
 
-    def _get_db(self):
-        return self._session_factory()
+    @contextmanager
+    def _write(self):
+        with self._session_factory.begin() as db:
+            # SQLite ignores SELECT FOR UPDATE. Reserve its writer before
+            # reading config_json so a concurrent clear cannot be undone.
+            if db.get_bind().dialect.name == "sqlite":
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            yield db
+
+    def _schedule(self, db, row, schedule: Schedule | None) -> dict:
+        task = self._row_to_dict(row)
+        if schedule is None:
+            return task
+        plan_input = task
+        if row.enabled and task["execution_mode"] == "range":
+            # A cache savepoint may have failed. Consult the authoritative
+            # timestamp before deciding whether this window needs a run.
+            latest = (
+                db.query(func.max(SignTaskRun.created_at))
+                .filter_by(account_name=row.account_name, task_name=row.task_name)
+                .scalar()
+            )
+            if latest:
+                plan_input = dict(task, last_run={"time": latest.isoformat()})
+        planned = schedule(plan_input)
+        row.next_scheduled_at = (
+            planned.astimezone(timezone.utc).replace(tzinfo=None) if planned else None
+        )
+        task["next_scheduled_at"] = row.next_scheduled_at.isoformat() if planned else None
+        return task
 
     def exists(self, task_name: str, account_name: str) -> bool:
-        from backend.models.sign_task_config import SignTaskConfig
-
-        with self._get_db() as db:
-            return db.query(SignTaskConfig.id).filter_by(task_name=task_name, account_name=account_name).first() is not None
+        with self._session_factory() as db:
+            return (
+                db.query(SignTaskConfig.id)
+                .filter_by(task_name=task_name, account_name=account_name)
+                .first()
+                is not None
+            )
 
     def get_revision(self, task_name: str, account_name: str) -> str | None:
-        from backend.models.sign_task_config import SignTaskConfig
+        with self._session_factory() as db:
+            stamp = (
+                db.query(SignTaskConfig.updated_at)
+                .filter_by(task_name=task_name, account_name=account_name)
+                .scalar()
+            )
+            return stamp.isoformat() if stamp else None
 
-        with self._get_db() as db:
-            row = db.query(SignTaskConfig.updated_at).filter_by(task_name=task_name, account_name=account_name).first()
-            return row.updated_at.isoformat() if row else None
+    def count_by_account(self) -> dict[str, int]:
+        with self._session_factory() as db:
+            return dict(
+                db.query(SignTaskConfig.account_name, func.count())
+                .group_by(SignTaskConfig.account_name)
+                .all()
+            )
 
-    def list_configs(
-        self, account_name: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        from backend.models.sign_task_config import SignTaskConfig
+    def task_names(self) -> list[str]:
+        with self._session_factory() as db:
+            return sorted(name for (name,) in db.query(SignTaskConfig.task_name).distinct())
 
-        db = self._get_db()
-        try:
-            q = db.query(SignTaskConfig)
+    def list_configs(self, account_name: str | None = None) -> list[dict]:
+        with self._session_factory() as db:
+            query = db.query(SignTaskConfig)
             if account_name:
-                q = q.filter_by(account_name=account_name)
-            q = q.order_by(SignTaskConfig.account_name, SignTaskConfig.task_name)
-            rows = q.all()
-            return [self._row_to_dict(r) for r in rows]
-        finally:
-            db.close()
+                query = query.filter_by(account_name=account_name)
+            rows = query.order_by(SignTaskConfig.account_name, SignTaskConfig.task_name)
+            return [self._row_to_dict(row) for row in rows]
 
-    def get_config(
-        self, task_name: str, account_name: Optional[str] = None
-    ) -> Optional[Dict[str, Any]]:
-        from backend.models.sign_task_config import SignTaskConfig
-
-        db = self._get_db()
-        try:
-            q = db.query(SignTaskConfig).filter_by(task_name=task_name)
-            if account_name:
-                q = q.filter_by(account_name=account_name)
-            row = q.first()
+    def get_config(self, task_name: str, account_name: str | None = None) -> dict | None:
+        with self._session_factory() as db:
+            row = _task(db, task_name, account_name)
             return self._row_to_dict(row) if row else None
-        finally:
-            db.close()
 
     def save_config(
-        self, task_name: str, account_name: str, config: Dict[str, Any]
-    ) -> None:
-        from backend.models.sign_task_config import SignTaskConfig
-
-        db = self._get_db()
+        self,
+        task_name: str,
+        account_name: str,
+        config: dict,
+        *,
+        create_only: bool = False,
+        update_only: bool = False,
+        schedule: Schedule | None = None,
+    ) -> dict:
+        if not account_name:
+            raise ValueError("保存任务必须指定账号名称")
+        payload = dict(config)
+        payload.pop("account_name", None)
+        sign_at = str(payload.pop("sign_at", "") or "")
+        enabled = bool(payload.pop("enabled", True))
+        if isinstance(payload.get("last_run"), dict):
+            payload["last_run"] = compact_run_entry(payload["last_run"])
         try:
-            row = (
-                db.query(SignTaskConfig)
-                .filter_by(account_name=account_name, task_name=task_name)
-                .first()
-            )
-            payload = dict(config)
-            if "last_run" not in payload and row:
-                payload["last_run"] = json.loads(row.config_json or "{}").get("last_run")
-            if isinstance(payload.get("last_run"), dict):
-                payload["last_run"] = compact_run_entry(payload["last_run"])
-            payload.pop("account_name", None)
-            sign_at = str(payload.pop("sign_at", "") or "")
-            enabled = bool(payload.pop("enabled", True))
-            config_json = json.dumps(payload, ensure_ascii=False)
-            if row:
-                row.config_json = config_json
+            with self._write() as db:
+                row = None if create_only else _task(db, task_name, account_name, lock=True)
+                if row is None:
+                    if update_only:
+                        raise TaskConflict("任务已被删除，请刷新")
+                    row = SignTaskConfig(account_name=account_name, task_name=task_name)
+                    db.add(row)
+                else:
+                    previous = json.loads(row.config_json or "{}")
+                    if "last_run" not in payload and previous.get("last_run"):
+                        payload["last_run"] = previous["last_run"]
+                    if (
+                        not enabled
+                        or payload.get("execution_mode") != "range"
+                        or any(
+                            previous.get(key) != payload.get(key)
+                            for key in ("execution_mode", "range_start", "range_end")
+                        )
+                    ):
+                        row.next_scheduled_at = None
+                row.config_json = json.dumps(payload, ensure_ascii=False, allow_nan=False)
                 row.sign_at = sign_at
                 row.enabled = enabled
-                row.updated_at = datetime.utcnow()
-            else:
-                row = SignTaskConfig(
-                    account_name=account_name,
-                    task_name=task_name,
-                    config_json=config_json,
-                    sign_at=sign_at,
-                    enabled=enabled,
-                )
-                db.add(row)
-            db.commit()
-        except Exception:
-            db.rollback()
+                # Enforce uniqueness before changing any in-memory job.
+                db.flush()
+                return self._schedule(db, row, schedule)
+        except IntegrityError:
+            if create_only and self.exists(task_name, account_name):
+                raise TaskConflict("此账号已存在同名任务") from None
             raise
-        finally:
-            db.close()
 
     def delete_config(
-        self, task_name: str, account_name: Optional[str] = None
+        self, task_name: str, account_name: str | None = None, *, schedule: Schedule | None = None
     ) -> bool:
-        from backend.models.sign_task_config import SignTaskConfig
+        with self._write() as db:
+            row = _task(db, task_name, account_name, lock=True)
+            if row is None:
+                return False
+            db.delete(row)
+            if schedule:
+                schedule({"name": task_name, "account_name": row.account_name, "enabled": False})
+            return True
 
-        db = self._get_db()
-        try:
-            q = db.query(SignTaskConfig).filter_by(task_name=task_name)
-            if account_name:
-                q = q.filter_by(account_name=account_name)
-            count = q.delete()
-            db.commit()
-            return count > 0
-        except Exception:
-            db.rollback()
-            return False
-        finally:
-            db.close()
-
-    def update_last_run(
-        self, task_name: str, account_name: str, last_run: Dict[str, Any]
-    ) -> None:
-        from backend.models.sign_task_config import SignTaskConfig
-
-        db = self._get_db()
-        try:
-            row = (
-                db.query(SignTaskConfig)
-                .filter_by(account_name=account_name, task_name=task_name)
-                .first()
-            )
-            if not row:
-                return
-            config = json.loads(row.config_json) if row.config_json else {}
-            config["last_run"] = compact_run_entry(last_run)
-            row.config_json = json.dumps(config, ensure_ascii=False)
-            row.updated_at = datetime.utcnow()
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+    def update_last_run(self, task_name: str, account_name: str, last_run: dict) -> None:
+        with self._write() as db:
+            set_cached_run(db, task_name, account_name, compact_run_entry(last_run))
 
     def clear_last_run(self, task_name: str, account_name: str) -> None:
-        from backend.models.sign_task_config import SignTaskConfig
-
-        db = self._get_db()
-        try:
-            row = (
-                db.query(SignTaskConfig)
-                .filter_by(account_name=account_name, task_name=task_name)
-                .first()
-            )
-            if not row:
-                return
-            config = json.loads(row.config_json) if row.config_json else {}
-            config.pop("last_run", None)
-            row.config_json = json.dumps(config, ensure_ascii=False)
-            row.updated_at = datetime.utcnow()
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        with self._write() as db:
+            set_cached_run(db, task_name, account_name, None)
 
     def update_next_scheduled_at(
         self, task_name: str, account_name: str, next_scheduled_at: datetime | None
     ) -> None:
-        from backend.models.sign_task_config import SignTaskConfig
-
-        db = self._get_db()
-        try:
-            row = (
-                db.query(SignTaskConfig)
-                .filter_by(account_name=account_name, task_name=task_name)
-                .first()
+        if next_scheduled_at is not None and next_scheduled_at.tzinfo:
+            next_scheduled_at = next_scheduled_at.astimezone(timezone.utc).replace(tzinfo=None)
+        with self._session_factory.begin() as db:
+            query = db.query(SignTaskConfig).filter_by(
+                account_name=account_name, task_name=task_name
             )
-            if not row:
-                return
-            row.next_scheduled_at = next_scheduled_at
-            row.updated_at = datetime.utcnow()
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            if next_scheduled_at is None:
+                query = query.filter(SignTaskConfig.next_scheduled_at.isnot(None))
+            query.update({"next_scheduled_at": next_scheduled_at}, synchronize_session=False)
 
-    def set_enabled(self, task_name: str, account_name: str, enabled: bool) -> None:
-        from backend.models.sign_task_config import SignTaskConfig
-
-        db = self._get_db()
-        try:
-            row = (
+    def claim_scheduled_run(self, task_name: str, account_name: str, expected_at: datetime) -> bool:
+        with self._session_factory.begin() as db:
+            count = (
                 db.query(SignTaskConfig)
-                .filter_by(account_name=account_name, task_name=task_name)
-                .first()
+                .filter_by(
+                    account_name=account_name,
+                    task_name=task_name,
+                    enabled=True,
+                    next_scheduled_at=expected_at.astimezone(timezone.utc).replace(tzinfo=None),
+                )
+                .update({"next_scheduled_at": None}, synchronize_session=False)
             )
-            if not row:
-                return
+            return count == 1
+
+    def set_enabled(
+        self, task_name: str, account_name: str, enabled: bool, *, schedule: Schedule | None = None
+    ) -> dict:
+        with self._write() as db:
+            row = _task(db, task_name, account_name, lock=True)
+            if row is None:
+                raise ValueError(f"任务 {task_name} 不存在")
             row.enabled = enabled
-            row.updated_at = datetime.utcnow()
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            if not enabled:
+                row.next_scheduled_at = None
+            return self._schedule(db, row, schedule)
 
     @staticmethod
     def _row_to_dict(row) -> Dict[str, Any]:
@@ -281,18 +265,22 @@ class DatabaseSignTaskConfigRepo(SignTaskConfigRepo):
             "engine": "event",
             "chats": config.get("chats", []),
             "enabled": row.enabled,
-            "last_run": compact_run_entry(config["last_run"]) if isinstance(config.get("last_run"), dict) else None,
+            "last_run": compact_run_entry(config["last_run"])
+            if isinstance(config.get("last_run"), dict)
+            else None,
             "execution_mode": config.get("execution_mode", "fixed"),
             "range_start": config.get("range_start", ""),
             "range_end": config.get("range_end", ""),
-            "next_scheduled_at": row.next_scheduled_at.isoformat() if row.next_scheduled_at else None,
+            "next_scheduled_at": row.next_scheduled_at.isoformat()
+            if row.next_scheduled_at
+            else None,
         }
 
 
-_repo: Optional[SignTaskConfigRepo] = None
+_repo: Optional[DatabaseSignTaskConfigRepo] = None
 
 
-def get_sign_task_config_repo() -> SignTaskConfigRepo:
+def get_sign_task_config_repo() -> DatabaseSignTaskConfigRepo:
     """获取 SignTask 配置存储实例（单例）"""
     global _repo
     if _repo is not None:

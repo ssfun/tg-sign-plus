@@ -11,7 +11,6 @@ from backend.services.sign_task_event_presets import normalize_event_task_config
 from backend.services.sign_task_run_summary import (
     build_flow_event_counts,
     build_run_summary,
-    compact_run_entry,
     sanitize_public_run_summary,
 )
 
@@ -119,12 +118,16 @@ class SignTaskHistoryService:
         try:
             value = get_config_service().get_global_settings().get("log_retention_days", 7)
             return int(value or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 7
 
     def retention_cutoff(self) -> datetime | None:
         days = self._get_log_retention_days()
-        return self._now() - timedelta(days=days) if days > 0 else None
+        now = self._now()
+        # Legacy imports can exceed datetime's representable range. Do not prune them.
+        if not 0 < days < now.toordinal() - 1:
+            return None
+        return now - timedelta(days=days)
 
     def prune_expired_history_logs(self) -> Dict[str, int]:
         cutoff = self.retention_cutoff()
@@ -189,6 +192,7 @@ class SignTaskHistoryService:
             "run_summary": run_summary,
         }
         if include_diagnostics:
+            result["id"] = item["id"]
             result["diagnostics"] = analyze_sign_task_run(
                 flow_items=flow_items,
                 task_config=task_config,
@@ -214,10 +218,13 @@ class SignTaskHistoryService:
         return None
 
     def get_account_history_logs(self, account_name: str, limit: int | None = None) -> List[Dict[str, Any]]:
-        history = self._history_repo.get_account_history(account_name, limit=limit, cutoff=self.retention_cutoff())
+        history = self._history_repo.get_account_history(
+            account_name, limit=limit, cutoff=self.retention_cutoff(), summaries_only=True,
+        )
         result: List[Dict[str, Any]] = []
         for item in history:
-            if not isinstance(item, dict):
+            if "flow_event_counts" in item:
+                result.append(item)
                 continue
             normalized = self._normalize_run_entry(item)
             normalized["task_name"] = item.get("task_name", "")
@@ -225,20 +232,20 @@ class SignTaskHistoryService:
             result.append(normalized)
         return result
 
-    def clear_account_history_logs(self, account_name: str, tasks: List[Dict[str, Any]]) -> Dict[str, int]:
-        for task in tasks:
-            task_name = task.get("name") or ""
-            if not task_name:
-                continue
-            self._config_repo.clear_last_run(task_name, account_name)
-
-        return self._history_repo.clear_account_history(account_name)
+    def export_account_logs(self, account_name: str) -> str:
+        lines = [f"Account Logs for: {account_name}\n", "=" * 40 + "\n\n"]
+        for time_str, task, success, message in self._history_repo.iter_export_rows(
+            account_name, self.retention_cutoff()
+        ):
+            status = "SUCCESS" if success else "FAILED"
+            lines.append(f"[{time_str}] Task: {task} | Status: {status}\n")
+            if message:
+                lines.append(f"Message: {message}\n")
+            lines.append("--------------------\n")
+        return "".join(lines)
 
     def get_last_run_info(self, task_name: str, account_name: str = "") -> Optional[Dict[str, Any]]:
-        entry = self._history_repo.get_latest_summary(task_name, account_name)
-        if not isinstance(entry, dict):
-            return None
-        return compact_run_entry(entry)
+        return self._history_repo.get_latest_summary(task_name, account_name)
 
     def save_run_info(
         self,
@@ -279,4 +286,3 @@ class SignTaskHistoryService:
             new_entry,
             max_entries=self._history_max_entries,
         )
-        self._config_repo.update_last_run(task_name, account_name, compact_run_entry(new_entry))

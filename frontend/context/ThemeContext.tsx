@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect } from 'react';
+import { usePreference } from './use-preference';
 
 type Theme = 'light' | 'dark';
 
@@ -19,30 +20,12 @@ function applyTheme(theme: Theme) {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-    const [theme, setTheme] = useState<Theme>('dark');
-
-    useEffect(() => {
-        const savedTheme = localStorage.getItem('tg-signer-theme') as Theme | null;
-        const nextTheme = savedTheme === 'light' || savedTheme === 'dark'
-            ? savedTheme
-            : window.matchMedia('(prefers-color-scheme: dark)').matches
-                ? 'dark'
-                : 'light';
-        setTheme(nextTheme);
-        applyTheme(nextTheme);
-    }, []);
-
-    useEffect(() => {
-        applyTheme(theme);
-    }, [theme]);
-
-    const toggleTheme = () => {
-        setTheme((currentTheme) => {
-            const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
-            localStorage.setItem('tg-signer-theme', newTheme);
-            return newTheme;
-        });
-    };
+    const [theme, setTheme] = usePreference<Theme>(
+        "tg-signer-theme", ["light", "dark"], "dark",
+        () => window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+    );
+    useEffect(() => applyTheme(theme), [theme]);
+    const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
 
     return (
         <ThemeContext.Provider value={{ theme, toggleTheme }}>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime
+from math import isfinite
 from typing import Any, Dict, List
 
 from backend.services.sign_task_runtime_contract import (
@@ -16,13 +17,13 @@ _TOP_LEVEL_INT_DEFAULTS = {
     "sign_interval": 1,
     "retry_count": 0,
 }
-_CHAT_INT_MINIMUMS = {"delete_after": 0}
 _CHAT_NUMERIC_MINIMUMS = {
     field.source: field.minimum for field in EVENT_NUMERIC_BUDGET_FIELDS
 }
+_CHAT_NUMERIC_MINIMUMS["delete_after"] = 0
 _CHAT_INT_FIELDS = {
     field.source for field in EVENT_NUMERIC_BUDGET_FIELDS if field.caster is int
-} | set(_CHAT_INT_MINIMUMS)
+} | {"delete_after"}
 _CHAT_BOOL_FIELDS = {field.source for field in EVENT_BOOLEAN_COUNT_FIELDS}
 _ASSERT_KEYWORD_FIELDS = {
     "keywords",
@@ -44,7 +45,7 @@ def _normalize_int(value: Any, *, default: int, minimum: int = 0) -> int:
         return default
     try:
         return max(int(value), minimum)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -53,7 +54,7 @@ def _safe_int(value: Any, *, default: int = 0) -> int:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -62,6 +63,7 @@ def _normalize_optional_number(
     *,
     minimum: int | float,
     as_int: bool = False,
+    strict: bool = False,
 ) -> int | float | None:
     if isinstance(value, bool):
         return None
@@ -69,26 +71,16 @@ def _normalize_optional_number(
         return None
     try:
         number = int(value) if as_int else float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(number, float) and not isfinite(number):
+        if strict:
+            raise ValueError("运行参数必须是有限数值")
         return None
     return max(number, minimum)
 
 
 def _normalize_optional_bool(value: Any) -> bool | None:
-    if value in ("", None):
-        return None
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off"}:
-            return False
-    return None
-
-
-def _normalize_optional_config_bool(value: Any) -> bool | None:
     if value in ("", None):
         return None
     if isinstance(value, bool):
@@ -109,7 +101,7 @@ def _normalize_chat_id(value: Any) -> int | None:
         return None
     try:
         chat_id = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return chat_id if chat_id != 0 else None
 
@@ -181,7 +173,7 @@ def _normalize_captcha_lengths(value: Any) -> List[int]:
             continue
         try:
             length = int(item)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if length <= 0 or length in seen:
             continue
@@ -209,7 +201,7 @@ def _normalize_captcha_case(value: Any) -> str | None:
 def _normalize_action(action: Any) -> Any:
     if not isinstance(action, dict):
         return action
-    normalized = deepcopy(action)
+    normalized = action
     for field in _ASSERT_KEYWORD_FIELDS:
         if field in normalized:
             normalized[field] = _normalize_string_list(normalized[field])
@@ -242,7 +234,7 @@ def _normalize_action(action: Any) -> Any:
             else:
                 normalized["captcha_case"] = captcha_case
         if "reply_to_message" in normalized:
-            reply_to_message = _normalize_optional_config_bool(normalized["reply_to_message"])
+            reply_to_message = _normalize_optional_bool(normalized["reply_to_message"])
             if reply_to_message is None:
                 normalized.pop("reply_to_message", None)
             else:
@@ -250,10 +242,10 @@ def _normalize_action(action: Any) -> Any:
     return normalized
 
 
-def _normalize_chat(chat: Any) -> Any:
+def _normalize_chat(chat: Any, *, strict: bool = False) -> Any:
     if not isinstance(chat, dict):
         return chat
-    normalized = deepcopy(chat)
+    normalized = chat
     if "chat_id" in normalized:
         chat_id = _normalize_chat_id(normalized["chat_id"])
         if chat_id is not None:
@@ -265,18 +257,7 @@ def _normalize_chat(chat: Any) -> Any:
             normalized[field],
             minimum=minimum,
             as_int=field in _CHAT_INT_FIELDS,
-        )
-        if normalized_value is None:
-            normalized.pop(field, None)
-        else:
-            normalized[field] = normalized_value
-    for field, minimum in _CHAT_INT_MINIMUMS.items():
-        if field not in normalized:
-            continue
-        normalized_value = _normalize_optional_number(
-            normalized[field],
-            minimum=minimum,
-            as_int=True,
+            strict=strict,
         )
         if normalized_value is None:
             normalized.pop(field, None)
@@ -299,34 +280,48 @@ def _normalize_chat(chat: Any) -> Any:
 def apply_event_chat_presets(chats: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Return a detached chat config copy without bot-specific mutations."""
 
-    return [_normalize_chat(chat) for chat in chats]
+    return [_normalize_chat(deepcopy(chat)) for chat in chats]
 
 
-def validate_writable_event_task_config(config: Dict[str, Any]) -> None:
+def validate_writable_event_task_config(config: Dict[str, Any]) -> Dict[str, Any]:
     """Reject event task configs that cannot produce any worker session."""
 
+    from backend.scheduler import create_cron_trigger
+
+    if str(config.get("execution_mode") or "fixed").strip().lower() not in _EXECUTION_MODES:
+        raise ValueError("执行模式必须为 fixed 或 range")
+    if "enabled" in config and not isinstance(config["enabled"], bool):
+        raise ValueError("enabled 必须为布尔值")
     validate_range_window_config(config)
-    chats = config.get("chats")
+    normalized = normalize_event_task_config(config, strict=True)
+    if normalized["execution_mode"] == "fixed":
+        sign_at = config.get("sign_at")
+        if not isinstance(sign_at, str) or not sign_at.strip() or len(sign_at) > 64:
+            raise ValueError("签到时间不能为空且最多 64 个字符")
+        try:
+            create_cron_trigger(sign_at)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("无效的签到时间或 Cron 表达式") from exc
+    chats = normalized.get("chats")
     if not isinstance(chats, list) or not chats:
         raise ValueError("任务至少需要配置一个会话")
     for chat in chats:
         if not isinstance(chat, dict):
             raise ValueError("会话配置必须为对象")
-        normalized_chat = _normalize_chat(chat)
-        if _normalize_chat_id(normalized_chat.get("chat_id")) is None:
+        if _normalize_chat_id(chat.get("chat_id")) is None:
             raise ValueError("会话 chat_id 必须为非零整数")
         actions = chat.get("actions")
         if not isinstance(actions, list):
             raise ValueError("动作列表不能为空")
-        normalize_sign_actions(
-            [_normalize_action(action) for action in normalized_chat["actions"]]
-        )
+        chat["actions"] = normalize_sign_actions(actions)
+    return normalized
 
 
 def normalize_event_task_config(
     config: Dict[str, Any],
     *,
     default_engine: str = "event",
+    strict: bool = False,
 ) -> Dict[str, Any]:
     """Normalize a sign-task config before it is persisted.
 
@@ -335,8 +330,7 @@ def normalize_event_task_config(
     """
 
     normalized = deepcopy(config)
-    normalized_engine = default_engine
-    normalized["engine"] = normalized_engine
+    normalized["engine"] = default_engine
     for field, default in _TOP_LEVEL_INT_DEFAULTS.items():
         normalized[field] = _normalize_int(
             normalized.get(field),
@@ -349,6 +343,6 @@ def normalize_event_task_config(
 
     chats = normalized.get("chats")
     if isinstance(chats, list):
-        normalized["chats"] = apply_event_chat_presets(chats)
+        normalized["chats"] = [_normalize_chat(chat, strict=strict) for chat in chats]
 
     return normalized

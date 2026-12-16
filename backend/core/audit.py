@@ -149,7 +149,7 @@ def audit_action(
             try:
                 result = await func(*args, **kwargs)
                 return result
-            except Exception as e:
+            except Exception:
                 status = "failure"
                 raise
             finally:
@@ -188,7 +188,7 @@ def audit_action(
             try:
                 result = func(*args, **kwargs)
                 return result
-            except Exception as e:
+            except Exception:
                 status = "failure"
                 raise
             finally:

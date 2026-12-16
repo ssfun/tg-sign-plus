@@ -25,7 +25,7 @@ import { HistoryLogView, formatFlowDateTime, runSummaryStatusLabel, runSummaryTo
 import { TaskItem } from "./task-item";
 import { ChatPicker } from "./chat-picker";
 
-import { isValidWaitSeconds, ActionTypeOption, TaskFormAction, isSuccessAssertionAction, TaskFormState, defaultTaskAction, toSuccessKeywords, toTaskFormAction, DICE_OPTIONS } from "./task-form";
+import { isValidWaitSeconds, ActionTypeOption, TaskFormAction, isSuccessAssertionAction, TaskFormState, defaultTaskAction, toSuccessKeywords, initialTaskForm, DICE_OPTIONS } from "./task-form";
 
 import { TaskAdvancedSettings } from "./task-advanced-settings";
 import { chatToForm, formToChat, replaceEditedChat, findInvalidChatIndex } from "./task-form";
@@ -34,16 +34,32 @@ import { getNewRunResult } from "./task-history";
 
 import { useTaskMonitor } from "./use-task-monitor";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 type TaskFilterKey = "all" | "enabled" | "disabled" | "success" | "failed" | "pending" | "unregistered";
 
 export default function AccountTasksContent() {
-    const router = useRouter();
-    const { t, language } = useLanguage();
     const searchParams = useSearchParams();
     const accountName = searchParams.get("name") || "";
-    const shouldOpenCreate = searchParams.get("new") === "1";
+    // Only the open/closed state survives an account switch. Drafts, task
+    // selection, requests and mutation callbacks belong to a single account.
+    const [showCreateDialog, setShowCreateDialog] = useState(false);
+    return <AccountTasks key={accountName} accountName={accountName}
+        shouldOpenCreate={searchParams.get("new") === "1"}
+        showCreateDialog={showCreateDialog} setShowCreateDialog={setShowCreateDialog} />;
+}
+
+function historyKey(log: SignTaskHistoryItem, index: number) {
+    return log.id ?? `${log.time}-${index}`;
+}
+
+function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShowCreateDialog }: {
+    accountName: string;
+    shouldOpenCreate: boolean;
+    showCreateDialog: boolean;
+    setShowCreateDialog: (open: boolean) => void;
+}) {
+    const router = useRouter();
+    const { t, language } = useLanguage();
+    const active = useRef(true);
     const { toasts, addToast, removeToast } = useToast();
     const fieldLabelClass = "text-xs font-bold uppercase tracking-wider text-[var(--text-tertiary)] mb-1 block";
     const selectClassName = "flex h-10 w-full rounded-[12px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] px-4 py-2 text-sm text-[var(--text-primary)] transition-all duration-150 focus-visible:outline-none focus-visible:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-muted)] disabled:cursor-not-allowed disabled:opacity-50";
@@ -59,7 +75,7 @@ export default function AccountTasksContent() {
     const [refreshingChats, setRefreshingChats] = useState(false);
     const [historyTaskName, setHistoryTaskName] = useState<string | null>(null);
     const [historyLogs, setHistoryLogs] = useState<SignTaskHistoryItem[]>([]);
-    const [selectedHistoryIndex, setSelectedHistoryIndex] = useState(0);
+    const [selectedHistoryKey, setSelectedHistoryKey] = useState<string | number | null>(null);
     const [historyLogView, setHistoryLogView] = useState<HistoryLogView>("read");
     const [historyFailureOnly, setHistoryFailureOnly] = useState(false);
     const [historyExpandDetails, setHistoryExpandDetails] = useState(false);
@@ -68,15 +84,11 @@ export default function AccountTasksContent() {
 
     const addToastRef = useRef(addToast);
     const tRef = useRef(t);
-    const historyTaskNameRef = useRef<string | null>(null);
+    const loadController = useRef<AbortController | null>(null);
     useEffect(() => {
         addToastRef.current = addToast;
         tRef.current = t;
     }, [addToast, t]);
-
-    useEffect(() => {
-        historyTaskNameRef.current = historyTaskName;
-    }, [historyTaskName]);
 
     const formatErrorMessage = useCallback((key: string, err?: any) => {
         const base = tRef.current ? tRef.current(key) : key;
@@ -98,72 +110,14 @@ export default function AccountTasksContent() {
         return true;
     }, [router]);
 
-    // 闂傚倷绀侀幉锛勬暜濡ゅ啰鐭欓柟瀵稿Х绾句粙鏌熼幆褜鍤熸い鈺冨厴閹綊宕堕妸銉хシ濡炪値鍋侀崐婵嬪箖濡ゅ懏鍋ㄦ繛鍫熷閺侇垶姊烘导娆戠暢婵☆偄瀚伴妴?
-    const [showCreateDialog, setShowCreateDialog] = useState(false);
-    const [newTask, setNewTask] = useState<TaskFormState>({
-        name: "",
-        sign_at: "0 6 * * *",
-        random_minutes: 0,
-        retry_count: 0,
-        chat_id: 0,
-        chat_id_manual: "",
-        chat_name: "",
-        actions: [defaultTaskAction()],
-        delete_after: undefined,
-        event_timeout: undefined,
-        event_retries: undefined,
-        event_retry_wait: undefined,
-        event_history_limit: undefined,
-        event_history_failure_threshold: undefined,
-        event_history_rescue_interval: undefined,
-        event_history_rpc_timeout: undefined,
-        event_history_result_max_age: undefined,
-        event_action_timeout: undefined,
-        event_send_timeout: undefined,
-        event_media_timeout: undefined,
-        event_ai_timeout: undefined,
-        event_callback_timeout: undefined,
-        event_callback_retries: undefined,
-        event_ai_fallback: undefined,
-        execution_mode: "range",
-        range_start: "09:00",
-        range_end: "18:00",
-    });
+    const [newTask, setNewTask] = useState<TaskFormState>(() => initialTaskForm("range"));
 
-    // 缂傚倸鍊搁崐鎼佸磹瑜版帗鍋嬮柣鎰仛椤愯姤銇勯幇鍓佹偧妞も晝鍏橀幃褰掑炊閵娿儳绁峰銈庡亖閸婃繈骞冨Δ鍛仺婵炲牊瀵ч弫顖炴⒑娴兼瑧鐣虫俊顐㈠閵?
     const [showEditDialog, setShowEditDialog] = useState(false);
     const [editingChats, setEditingChats] = useState<SignTaskChat[]>([]);
     const [editingChatIndex, setEditingChatIndex] = useState(0);
     const [editingRandomSeconds, setEditingRandomSeconds] = useState(0);
     const [editingTaskName, setEditingTaskName] = useState("");
-    const [editTask, setEditTask] = useState<TaskFormState>({
-        sign_at: "0 6 * * *",
-        random_minutes: 0,
-        retry_count: 0,
-        chat_id: 0,
-        chat_id_manual: "",
-        chat_name: "",
-        actions: [defaultTaskAction()],
-        delete_after: undefined,
-        event_timeout: undefined,
-        event_retries: undefined,
-        event_retry_wait: undefined,
-        event_history_limit: undefined,
-        event_history_failure_threshold: undefined,
-        event_history_rescue_interval: undefined,
-        event_history_rpc_timeout: undefined,
-        event_history_result_max_age: undefined,
-        event_action_timeout: undefined,
-        event_send_timeout: undefined,
-        event_media_timeout: undefined,
-        event_ai_timeout: undefined,
-        event_callback_timeout: undefined,
-        event_callback_retries: undefined,
-        event_ai_fallback: undefined,
-        execution_mode: "fixed",
-        range_start: "09:00",
-        range_end: "18:00",
-    });
+    const [editTask, setEditTask] = useState<TaskFormState>(() => initialTaskForm("fixed"));
     const [copyTaskDialog, setCopyTaskDialog] = useState<{ taskName: string; config: string } | null>(null);
     const [showPasteDialog, setShowPasteDialog] = useState(false);
     const [pasteTaskConfigInput, setPasteTaskConfigInput] = useState("");
@@ -261,28 +215,35 @@ export default function AccountTasksContent() {
     }, []);
 
     const loadData = useCallback(async () => {
+        if (!active.current) return;
+        loadController.current?.abort();
+        const controller = new AbortController();
+        loadController.current = controller;
+        const { signal } = controller;
         try {
             setLoading(true);
             const [tasksData, schedulerData] = await Promise.all([
-                listSignTasks(accountName),
-                getSchedulerStatus(accountName),
+                listSignTasks(accountName, false, signal),
+                getSchedulerStatus(accountName, signal),
             ]);
+            if (signal.aborted) return;
             setTasks(tasksData);
             setSchedulerStatus(schedulerData);
         } catch (err: any) {
-            if (handleAccountSessionInvalid(err)) return;
+            if (signal.aborted || handleAccountSessionInvalid(err)) return;
             const toast = addToastRef.current;
             if (toast) {
                 toast(formatErrorMessage("load_failed", err), "error");
             }
             return;
         } finally {
-            setLoading(false);
+            if (!signal.aborted) setLoading(false);
         }
     }, [accountName, formatErrorMessage, handleAccountSessionInvalid]);
 
     useEffect(() => {
         let mounted = true;
+        active.current = true;
 
         void (async () => {
             const tokenStr = await ensureAccessToken();
@@ -295,6 +256,12 @@ export default function AccountTasksContent() {
                 router.replace("/dashboard");
                 return;
             }
+            if (shouldOpenCreate) {
+                setShowEditDialog(false);
+                setShowCreateDialog(true);
+                router.replace(`/dashboard/account-tasks?name=${encodeURIComponent(accountName)}`);
+                return;
+            }
             setLocalToken(tokenStr);
             setChecking(false);
             loadData();
@@ -302,21 +269,10 @@ export default function AccountTasksContent() {
 
         return () => {
             mounted = false;
+            active.current = false;
+            loadController.current?.abort();
         };
-    }, [accountName, loadData, router]);
-
-    useEffect(() => {
-        if (!shouldOpenCreate || !token || !accountName) return;
-        setShowEditDialog(false);
-        setShowCreateDialog(true);
-        router.replace(`/dashboard/account-tasks?name=${encodeURIComponent(accountName)}`);
-    }, [shouldOpenCreate, token, accountName, router]);
-
-    useEffect(() => {
-        if (selectedHistoryIndex >= historyLogs.length) {
-            setSelectedHistoryIndex(0);
-        }
-    }, [historyLogs.length, selectedHistoryIndex]);
+    }, [accountName, loadData, router, shouldOpenCreate, setShowCreateDialog]);
 
     useEffect(() => {
         if (!token || !historyTaskName) return;
@@ -440,6 +396,7 @@ export default function AccountTasksContent() {
                 const history = await getSignTaskHistory(taskName, accountName, 1, AbortSignal.timeout(10000));
                 baseline.time = history[0]?.time ?? null;
             } catch { /* A missing baseline must never be treated as a confirmed result. */ }
+            if (!active.current) return;
             runHistoryBaseline.current = baseline;
             const result = await runSignTask(taskName, accountName);
 
@@ -494,7 +451,7 @@ export default function AccountTasksContent() {
         if (!token) return;
         setHistoryTaskName(task.name);
         setHistoryLogs([]);
-        setSelectedHistoryIndex(0);
+        setSelectedHistoryKey(null);
         setHistoryLogView("read");
         setHistoryFailureOnly(false);
         setHistoryExpandDetails(false);
@@ -502,7 +459,8 @@ export default function AccountTasksContent() {
     };
 
 
-    const selectedHistoryLog = historyLogs[selectedHistoryIndex] || historyLogs[0];
+    const selectedHistoryIndex = Math.max(0, historyLogs.findIndex((log, index) => historyKey(log, index) === selectedHistoryKey));
+    const selectedHistoryLog = historyLogs[selectedHistoryIndex];
 
     const handleCopyHistoryText = async (content: string, label: string) => {
         if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
@@ -518,7 +476,7 @@ export default function AccountTasksContent() {
     };
 
     const importTaskFromConfig = async (rawConfig: string): Promise<{ ok: boolean; error?: string }> => {
-        if (!token) return { ok: false, error: "NO_TOKEN" };
+        if (!token || !active.current) return { ok: false, error: "NO_TOKEN" };
         const taskConfig = (rawConfig || "").trim();
         if (!taskConfig) {
             addToast(t("import_empty"), "error");
@@ -546,6 +504,7 @@ export default function AccountTasksContent() {
         try {
             setLoading(true);
             const taskConfig = await exportSignTask(taskName, accountName);
+            if (!active.current) return;
             if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
                 try {
                     await navigator.clipboard.writeText(taskConfig);
@@ -683,40 +642,15 @@ export default function AccountTasksContent() {
             };
 
             await createSignTask(request);
+            if (!active.current) return;
             addToast(t("create_success"), "success");
             setShowCreateDialog(false);
-            setNewTask({
-                name: "",
-                sign_at: "0 6 * * *",
-                random_minutes: 0,
-                retry_count: 0,
-                chat_id: 0,
-                chat_id_manual: "",
-                chat_name: "",
-                actions: [defaultTaskAction()],
-                delete_after: undefined,
-                event_timeout: undefined,
-                event_retries: undefined,
-                event_retry_wait: undefined,
-                event_history_limit: undefined,
-                event_history_failure_threshold: undefined,
-                event_history_rescue_interval: undefined,
-                event_history_rpc_timeout: undefined,
-                event_history_result_max_age: undefined,
-                event_action_timeout: undefined,
-                event_send_timeout: undefined,
-                event_media_timeout: undefined,
-                event_ai_timeout: undefined,
-                event_callback_timeout: undefined,
-                event_callback_retries: undefined,
-                event_ai_fallback: undefined,
-                execution_mode: "fixed",
-                range_start: "09:00",
-                range_end: "18:00",
-            });
+            setNewTask(initialTaskForm("range"));
             await loadData();
         } catch (err: any) {
-            addToast(formatErrorMessage("create_failed", err), "error");
+            addToast(err?.status === 409
+                ? (isZh ? "该账号已有同名任务，请更换名称" : "This account already has a task with that name.")
+                : formatErrorMessage("create_failed", err), "error");
         } finally {
             setLoading(false);
         }
@@ -743,29 +677,11 @@ export default function AccountTasksContent() {
         setEditingRandomSeconds(task.random_seconds);
         const chat = task.chats[0];
         setEditTask({
+            ...initialTaskForm("fixed"),
+            ...(chat && chatToForm(chat)),
             sign_at: task.sign_at,
             random_minutes: Math.round(task.random_seconds / 60),
             retry_count: task.retry_count || 0,
-            chat_id: chat?.chat_id || 0,
-            chat_id_manual: chat?.chat_id?.toString() || "",
-            chat_name: chat?.name || "",
-            actions: chat?.actions?.map(toTaskFormAction) || [defaultTaskAction()],
-            delete_after: chat?.delete_after,
-            event_timeout: chat?.event_timeout,
-            event_retries: chat?.event_retries,
-            event_retry_wait: chat?.event_retry_wait,
-            event_history_limit: chat?.event_history_limit,
-            event_history_failure_threshold: chat?.event_history_failure_threshold,
-            event_history_rescue_interval: chat?.event_history_rescue_interval,
-            event_history_rpc_timeout: chat?.event_history_rpc_timeout,
-            event_history_result_max_age: chat?.event_history_result_max_age,
-            event_action_timeout: chat?.event_action_timeout,
-            event_send_timeout: chat?.event_send_timeout,
-            event_media_timeout: chat?.event_media_timeout,
-            event_ai_timeout: chat?.event_ai_timeout,
-            event_callback_timeout: chat?.event_callback_timeout,
-            event_callback_retries: chat?.event_callback_retries,
-            event_ai_fallback: chat?.event_ai_fallback,
             execution_mode: task.execution_mode || "fixed",
             range_start: task.range_start || "09:00",
             range_end: task.range_end || "18:00",
@@ -853,54 +769,36 @@ export default function AccountTasksContent() {
         });
     }, [showCreateDialog]);
 
-    const startOfToday = useMemo(() => {
+    const [today, setToday] = useState(() => new Date().toDateString());
+    useEffect(() => {
         const now = new Date();
-        return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    }, []);
-    const enabledTaskCount = useMemo(() => tasks.filter((task) => task.enabled).length, [tasks]);
-    const todayCompletedTaskCount = useMemo(() => {
-        return tasks.filter((task) => {
-            if (!task.last_run?.success) return false;
-            const runAt = new Date(task.last_run.time).getTime();
-            return Number.isFinite(runAt) && runAt >= startOfToday && runAt < startOfToday + DAY_MS;
-        }).length;
-    }, [startOfToday, tasks]);
-    const failedTaskCount = useMemo(() => {
-        return tasks.filter((task) => task.enabled && task.last_run?.success === false).length;
-    }, [tasks]);
-    const pendingTaskCount = useMemo(() => {
-        return Math.max(0, enabledTaskCount - todayCompletedTaskCount - failedTaskCount);
-    }, [enabledTaskCount, failedTaskCount, todayCompletedTaskCount]);
+        const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        const update = () => setToday(new Date().toDateString());
+        const timer = setTimeout(update, midnight.getTime() - now.getTime() + 100);
+        document.addEventListener("visibilitychange", update);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", update);
+        };
+    }, [today]);
     const schedulerMap = useMemo(() => {
         return new Map((schedulerStatus?.sign_tasks ?? []).map((item) => [item.task_name, item]));
     }, [schedulerStatus]);
-    const filteredTasks = useMemo(() => {
-        return tasks.filter((task) => {
-            const schedulerItem = schedulerMap.get(task.name);
-            switch (taskFilter) {
-                case "enabled":
-                    return task.enabled;
-                case "disabled":
-                    return !task.enabled;
-                case "success":
-                    if (!task.last_run?.success) return false;
-                    const successRunAt = task.last_run.time ? new Date(task.last_run.time).getTime() : 0;
-                    return Number.isFinite(successRunAt) && successRunAt >= startOfToday && successRunAt < startOfToday + DAY_MS;
-                case "failed":
-                    return task.last_run?.success === false;
-                case "pending":
-                    if (!task.enabled) return false;
-                    if (task.last_run?.success === false) return false;
-                    const runAt = task.last_run?.time ? new Date(task.last_run.time).getTime() : 0;
-                    const ranToday = Number.isFinite(runAt) && runAt >= startOfToday && runAt < startOfToday + DAY_MS;
-                    return !ranToday;
-                case "unregistered":
-                    return task.enabled && schedulerItem?.job_exists === false;
-                default:
-                    return true;
-            }
-        });
-    }, [schedulerMap, taskFilter, tasks, startOfToday]);
+    const groups = useMemo(() => {
+        const result: Record<TaskFilterKey, SignTask[]> = {
+            all: tasks, enabled: [], disabled: [], success: [], failed: [], pending: [], unregistered: [],
+        };
+        for (const task of tasks) {
+            result[task.enabled ? "enabled" : "disabled"].push(task);
+            const run = task.last_run;
+            if (run?.success && new Date(run.time).toDateString() === today) result.success.push(task);
+            else if (run?.success === false) result.failed.push(task);
+            else if (task.enabled) result.pending.push(task);
+            if (task.enabled && schedulerMap.get(task.name)?.job_exists === false) result.unregistered.push(task);
+        }
+        return result;
+    }, [tasks, schedulerMap, today]);
+    const filteredTasks = groups[taskFilter];
 
     if (!token || checking) {
         return <PageLoading fullScreen message={t("loading")} />;
@@ -949,19 +847,19 @@ export default function AccountTasksContent() {
                                         <span className="ml-2">{language === "zh" ? "任务总数" : "Total"}</span>
                                     </div>
                                     <div className="rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)] px-3 py-2 text-sm text-[var(--text-secondary)]">
-                                        <span className="font-semibold text-[var(--text-primary)]">{enabledTaskCount}</span>
+                                        <span className="font-semibold text-[var(--text-primary)]">{groups.enabled.length}</span>
                                         <span className="ml-2">{language === "zh" ? "自动调度" : "Auto"}</span>
                                     </div>
                                     <div className="rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)] px-3 py-2 text-sm text-[var(--text-secondary)]">
-                                        <span className="font-semibold text-[var(--text-primary)]">{todayCompletedTaskCount}</span>
+                                        <span className="font-semibold text-[var(--text-primary)]">{groups.success.length}</span>
                                         <span className="ml-2">{language === "zh" ? "今日已完成" : "Done today"}</span>
                                     </div>
                                     <div className="rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)] px-3 py-2 text-sm text-[var(--text-secondary)]">
-                                        <span className="font-semibold text-[var(--text-primary)]">{pendingTaskCount}</span>
+                                        <span className="font-semibold text-[var(--text-primary)]">{groups.pending.length}</span>
                                         <span className="ml-2">{language === "zh" ? "待完成" : "Pending"}</span>
                                     </div>
                                     <div className="rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)] px-3 py-2 text-sm text-[var(--text-secondary)]">
-                                        <span className="font-semibold text-[var(--text-primary)]">{failedTaskCount}</span>
+                                        <span className="font-semibold text-[var(--text-primary)]">{groups.failed.length}</span>
                                         <span className="ml-2">{language === "zh" ? "失败任务" : "Failed"}</span>
                                     </div>
                                 </div>
@@ -1731,9 +1629,9 @@ export default function AccountTasksContent() {
                                     const active = index === selectedHistoryIndex;
                                     return (
                                         <button
-                                            key={`${log.time}-${index}`}
+                                            key={historyKey(log, index)}
                                             type="button"
-                                            onClick={() => setSelectedHistoryIndex(index)}
+                                            onClick={() => setSelectedHistoryKey(historyKey(log, index))}
                                             className={cn(
                                                 "w-[220px] shrink-0 rounded-2xl border px-3 py-2 text-left transition-colors lg:w-full lg:py-2.5",
                                                 active ? "border-[var(--accent)] bg-[var(--accent-muted)]" : "border-[var(--border-secondary)] bg-[var(--bg-primary)] hover:border-[var(--text-tertiary)]"

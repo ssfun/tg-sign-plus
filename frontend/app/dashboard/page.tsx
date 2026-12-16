@@ -18,11 +18,9 @@ import {
   deleteAccount,
   getAccountLogs,
   clearAccountLogs,
-  listSignTasks,
   AccountInfo,
   AccountStatusItem,
   AccountLog,
-  SignTask,
 } from "../../lib/api";
 import {
   Lightning,
@@ -68,7 +66,6 @@ export default function Dashboard() {
   const { toasts, addToast, removeToast } = useToast();
   const [token, setLocalToken] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
-  const [tasks, setTasks] = useState<SignTask[]>([]);
   const [loading, setLoading] = useState(false);
 
   // 日志弹窗
@@ -320,12 +317,8 @@ export default function Dashboard() {
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [accountsData, tasksData] = await Promise.all([
-        listAccounts(),
-        listSignTasks(),
-      ]);
-      setAccounts(accountsData.accounts);
-      setTasks(tasksData);
+      const { accounts } = await listAccounts();
+      setAccounts(accounts);
     } catch (err: any) {
       addToastRef.current(formatErrorMessage("load_failed", err), "error");
     } finally {
@@ -406,10 +399,6 @@ export default function Dashboard() {
       cancelled = true;
     };
   }, [accounts, checkAccountStatusOnce, dataLoaded, shouldRunStatusCheck, token]);
-
-  const getAccountTaskCount = (accountName: string) => {
-    return tasks.filter(task => task.account_name === accountName).length;
-  };
 
   const openAddDialog = () => {
     abandonPhoneLogin();
@@ -1265,7 +1254,7 @@ export default function Dashboard() {
                           {language === "zh" ? "任务数量" : "Tasks"}
                         </div>
                         <div className="mt-1 text-xl font-semibold tracking-tight text-[var(--text-primary)]">
-                          {getAccountTaskCount(acc.name)}
+                          {acc.task_count ?? 0}
                         </div>
                       </div>
                       <div className="text-right text-xs text-[var(--text-secondary)]">
