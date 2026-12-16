@@ -5,7 +5,7 @@
 **Telegram 多账号自动签到与任务管理平台**
 
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109.2+-009688.svg)](https://fastapi.tiangolo.com/)
 [![Next.js](https://img.shields.io/badge/Next.js-16.2+-black.svg)](https://nextjs.org/)
 
@@ -116,12 +116,24 @@ docker run -d --name tg-sign-plus -p 8080:8080 -v "$(pwd)/data:/data" tg-sign-pl
 
 默认镜像包含 Komari，构建阶段会拉取 `ghcr.io/komari-monitor/komari-agent:latest`。只有同时设置 `KOMARI_SERVER` 和 `KOMARI_SECRET` 时，容器入口才会启动该 agent。
 
+### 从旧版本升级
+
+停止旧实例，备份数据卷和外部数据库后再启动新镜像。首次启动自动升级到 schema v6。迁移使用 Alembic Operations，沿用原有 `schema_version` 表。已有 v6 库无需手动打版本标记。SQLite 使用写事务，PostgreSQL 使用事务级咨询锁，迁移失败时表结构与版本号一起回滚。排除错误后重新启动即可重试。
+初始化和修改密码时，请使用 8 至 128 个字符，包含大小写字母和数字。已设置的超长密码仍可完整登录。新密码使用 Argon2id。旧 bcrypt 密码在完整登录成功后自动迁移，达到 72 个 UTF-8 字节的旧密码仍按原规则验证，主动修改后使用 Argon2id。回退旧镜像时需同时恢复升级前的备份。
+
+只运行一个实例和一个 Uvicorn worker。启动时会把未完成的执行按原开始时间记录为中断，结果未知，不会直接重发。
+
+启动时若某条任务配置无法解析，系统会记录账号和任务名，跳过该条并继续注册其他任务。请从备份修复损坏的配置。调度同步失败或运行历史写入失败时，系统从 1 秒开始退避重试，最长间隔 60 秒，`/readyz` 返回 503。登录后可通过 `/api/sign-tasks/scheduler/status` 的 `sync_failures` 和 `pending_history` 查看两类故障数量。
+
+运行历史与执行标记在同一事务提交。写入失败时保留标记，仅重试保存原结果，重复运行请求返回 `TASK_HISTORY_PENDING`。数据库恢复后无需重启。若进程在写入成功前退出，原结果可能丢失，下次启动按中断处理。
+
 ## 本地开发
 
 ### 环境要求
 
-- Python 3.10+
-- Node.js 20+
+- Python 3.12+（Docker 使用 3.13）
+- uv 0.13.16
+- Node.js 26 LTS
 - npm
 
 ### 后端
@@ -129,7 +141,8 @@ docker run -d --name tg-sign-plus -p 8080:8080 -v "$(pwd)/data:/data" tg-sign-pl
 ```bash
 git clone https://github.com/ssfun/tg-sign-plus.git
 cd tg-sign-plus
-pip install -e .
+uv sync --locked
+source .venv/bin/activate
 
 export APP_DATA_DIR="$(pwd)/data"
 export APP_SECRET_KEY="$(openssl rand -hex 32)"
@@ -323,7 +336,7 @@ Web 后端的 Telegram、AI 和全局设置保存在数据库中。`TG_API_ID`/`
 
 资源回归验收可运行 `python tests/e2e/resource_efficiency.py --output /tmp/tg-resource-e2e`。脚本使用隔离数据库和模拟 Telegram 传输，不访问真实账号；输出包含 HTTP、SQL 查询量和连接回收结果的 `resource-e2e.json`。失败场景清单见 `tests/e2e/resource_efficiency_scenarios.txt`。
 
-Checks 会在 Python 3.10/3.12 上运行该验收并上传结果。PostgreSQL 验收使用 `tests/e2e/postgres_resource_efficiency.py --output /tmp/tg-resource-e2e`，通过 `E2E_POSTGRES_URL` 指定本机一次性数据库 `efficiency_e2e`；脚本会修改该测试库的 schema，请勿指向业务数据库。浏览器验收可先构建前端，再为 HTTP 验收脚本追加 `--serve 18765`，使用其隔离账号 `efficiency` / `Efficiency123!` 登录。
+Checks 会在 Python 3.12/3.13 上运行该验收并上传结果。Checks 另用 PostgreSQL 16 验证旧库迁移和连接恢复。PostgreSQL 本地验收使用 `tests/e2e/postgres_resource_efficiency.py --output /tmp/tg-resource-e2e`，通过 `E2E_POSTGRES_URL` 指定本机一次性数据库 `efficiency_e2e`；脚本会修改该测试库的 schema，请勿指向业务数据库。浏览器验收可先构建前端，再为 HTTP 验收脚本追加 `--serve 18765`，使用其隔离账号 `efficiency` / `Efficiency123!` 登录。
 
 ## 签到任务
 
@@ -434,28 +447,38 @@ tg-sign-plus/
 ├── tg_signer_contracts/  跨层错误契约
 ├── docker/               容器入口
 ├── Dockerfile            Node 构建阶段 + Python 运行阶段
+├── uv.lock               构建与 CI 共用的 Python 依赖锁
 └── pyproject.toml        Python 包与 tg-signer 命令入口
 ```
 
 - Telegram 客户端：Kurigram（Pyrogram fork）
-- 数据库：SQLAlchemy，支持 SQLite 和 PostgreSQL
+- 数据库：SQLAlchemy、Alembic，支持 SQLite 和 PostgreSQL
 - 调度：APScheduler
 - 管理端认证：JWT、refresh token、CSRF、TOTP
-- 前端：Next.js 16、React 18、TypeScript、Tailwind CSS
+- 前端：Next.js 16、React 19、TypeScript 严格模式、Tailwind CSS
+
+### 维护接口与数据库
+
+- `tg_signer_contracts/` 维护动作编号、等待限制、事件和超时配置。`tg_signer/event_runner.py` 保留执行入口，执行规格、动作响应、回调、重试和历史补漏分别放在同目录的 `event_*.py` 中。
+- 变更 FastAPI 模型或动作字段后，在已激活后端虚拟环境的终端中进入 `frontend`，运行 `npm run api:generate`，一并提交 `lib/api/generated.ts`。也可用 `PYTHON` 指定解释器。生成器只读取 OpenAPI 和动作模型，普通前端构建直接使用已生成的文件。历史记录中的扩展摘要仍在 `lib/api/run-summary.ts` 中维护。
+- 新增数据库版本时在 `backend/migrations/` 添加独立迁移，按顺序追加到 `MIGRATIONS`。兼顾全新数据库和已有数据的升级路径，保持迁移可重试。执行 [升级验收](tests/e2e/runtime_upgrade.md) 检查两种数据库。
 
 ## 开发验证
 
-PR、push 和镜像发布前会运行 Python 3.10/3.12 后端回归测试，以及前端 ESLint、TypeScript、Vitest 和生产构建。`tests/` 已纳入版本控制。
+PR、push 和镜像发布前会运行 Python 3.12/3.13 后端回归测试，以及前端 ESLint、TypeScript、Vitest 和生产构建。`tests/` 已纳入版本控制。
 
 ```bash
-pip install -e . pytest pytest-asyncio ruff
-python -m pytest -q
+uv sync --locked
+source .venv/bin/activate
+python -m pytest -q -W error:datetime.datetime.utc:DeprecationWarning -W error::pyotp.InsecureSecretWarning
+python tests/e2e/runtime_upgrade.py --output /tmp/resource-e2e
 python tests/e2e/resource_efficiency.py --output /tmp/resource-e2e
 python tests/e2e/resource_convergence.py --output /tmp/resource-e2e/convergence
 python tests/e2e/panel_scale.py --output /tmp/resource-e2e/scale
-ruff check --select E9,F821,F822,F823 backend tg_signer tg_signer_contracts tests
+ruff check --select E9,F821,F822,F823,DTZ003,DTZ004 backend tg_signer tg_signer_contracts tests
 cd frontend
-npm ci
+npm ci --no-audit
+npm run api:check
 npm run lint
 npm run typecheck
 npm test

@@ -1,8 +1,8 @@
 import re
 from datetime import time
-from enum import Enum
 from functools import cached_property
 from typing import (
+    Annotated,
     ClassVar,
     Dict,
     List,
@@ -13,9 +13,12 @@ from typing import (
     Union,
 )
 
-from pydantic import AnyHttpUrl, BaseModel, Field, ValidationError, validator
+from pydantic import ConfigDict, AnyHttpUrl, BaseModel, Field, ValidationError, field_validator
 from pyrogram.types import Chat, Message
 from typing_extensions import Self, TypeAlias
+
+from tg_signer_contracts.actions import SupportAction, WAIT_MIN, WAIT_MAX, validate_wait_seconds
+from tg_signer_contracts.budgets import EVENT_NUMERIC_BUDGET_MINIMUMS as SIGN_CHAT_EVENT_BUDGET_MINIMUMS
 
 
 def get_display_width(text: str) -> int:
@@ -52,20 +55,18 @@ class BaseJSONConfig(BaseModel):
     olds: ClassVar[Optional[List[Type["BaseJSONConfig"]]]] = None
     is_current: ClassVar[bool] = False
 
-    class Config:
-        keep_untouched = (cached_property,)
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True, coerce_numbers_to_str=True)
 
     @classmethod
     def valid(cls, d):
         try:
-            instance = cls.parse_obj(d)
+            instance = cls.model_validate(d)
         except (ValidationError, TypeError):
             return None
         return instance
 
     def to_jsonable(self):
-        return self.dict()
+        return self.model_dump(mode="json")
 
     @classmethod
     def to_current(cls, obj: Self):
@@ -76,8 +77,8 @@ class BaseJSONConfig(BaseModel):
         if instance := cls.valid(d):
             return instance, False
         for old in cls.olds or []:
-            if old_inst := old.valid(d):
-                return old.to_current(old_inst), True
+            if loaded := old.load(d):
+                return old.to_current(loaded[0]), True
         return None
 
 
@@ -89,11 +90,11 @@ class SignConfigV1(BaseJSONConfig):
     sign_at: time
     random_seconds: int
 
-    @validator("chat_id", pre=True)
+    @field_validator("chat_id", mode="before")
     def normalize_chat_id(cls, value):
         return _normalize_required_chat_id(value)
 
-    @validator("random_seconds", pre=True)
+    @field_validator("random_seconds", mode="before")
     def reject_bool_random_seconds(cls, value):
         if isinstance(value, bool):
             raise ValueError("random_seconds 必须为数字")
@@ -124,11 +125,11 @@ class SignChatV2(BaseJSONConfig):
     choose_option_by_image: bool = False  # 需要根据图片选择选项
     has_calculation_problem: bool = False  # 是否有计算题
 
-    @validator("chat_id", pre=True)
+    @field_validator("chat_id", mode="before")
     def normalize_chat_id(cls, value):
         return _normalize_required_chat_id(value)
 
-    @validator("delete_after", pre=True)
+    @field_validator("delete_after", mode="before")
     def reject_bool_delete_after(cls, value):
         if isinstance(value, bool):
             raise ValueError("delete_after 必须为数字")
@@ -153,10 +154,10 @@ class SignConfigV2(BaseJSONConfig):
     random_seconds: int = 0
     sign_interval: int = 1  # 连续签到的间隔时间，单位秒
 
-    @validator("random_seconds", "sign_interval", pre=True)
-    def reject_bool_scheduler_numbers(cls, value, field):
+    @field_validator("random_seconds", "sign_interval", mode="before")
+    def reject_bool_scheduler_numbers(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
+            raise ValueError(f"{info.field_name} 必须为数字")
         return value
 
     @classmethod
@@ -195,38 +196,10 @@ class SignConfigV2(BaseJSONConfig):
         )
 
 
-class SupportAction(int, Enum):
-    SEND_TEXT = 1  # 发送普通文本
-    SEND_DICE = 2  # 发送Dice类型的emoji
-    CLICK_KEYBOARD_BY_TEXT = 3  # 根据文本点击键盘
-    CHOOSE_OPTION_BY_IMAGE = 4  # 根据图片选择选项
-    REPLY_BY_CALCULATION_PROBLEM = 5  # 回复计算题
-    REPLY_BY_IMAGE_RECOGNITION = 6  # AI image recognition then send text
-    CLICK_BUTTON_BY_CALCULATION_PROBLEM = 7  # AI calculation then click button
-    CLICK_BUTTON_BY_POETRY_FILL = 8  # AI poetry fill then click button
-    ASSERT_SUCCESS_BY_TEXT = 9  # Match the last message text to assert success
-    WAIT = 10  # 等待指定秒数
-
-    @property
-    def desc(self):
-        return {
-            SupportAction.WAIT: "等待",
-            SupportAction.SEND_TEXT: "发送普通文本",
-            SupportAction.SEND_DICE: "发送Dice类型的emoji",
-            SupportAction.CLICK_KEYBOARD_BY_TEXT: "根据文本点击键盘",
-            SupportAction.CHOOSE_OPTION_BY_IMAGE: "根据图片选择选项",
-            SupportAction.REPLY_BY_CALCULATION_PROBLEM: "回复计算题",
-            SupportAction.REPLY_BY_IMAGE_RECOGNITION: "AI image recognition then send text",
-            SupportAction.CLICK_BUTTON_BY_CALCULATION_PROBLEM: "AI calculation then click button",
-            SupportAction.CLICK_BUTTON_BY_POETRY_FILL: "AI fill poetry then click button",
-            SupportAction.ASSERT_SUCCESS_BY_TEXT: "根据消息文本判断任务结果",
-        }[self]
-
-
 class SignAction(BaseModel):
     action: SupportAction
 
-    @validator("action", pre=True)
+    @field_validator("action", mode="before")
     def reject_bool_action(cls, value):
         if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
             raise ValueError("动作类型必须为整数")
@@ -281,24 +254,6 @@ def _normalize_optional_config_bool(value):
         if normalized in {"0", "false", "no", "off"}:
             return False
     return None
-
-
-SIGN_CHAT_EVENT_BUDGET_MINIMUMS = {
-    "event_timeout": 1.0,
-    "event_retries": 0,
-    "event_retry_wait": 0.0,
-    "event_history_limit": 0,
-    "event_history_failure_threshold": 0,
-    "event_history_rescue_interval": 0.0,
-    "event_history_rpc_timeout": 1.0,
-    "event_history_result_max_age": 0.0,
-    "event_action_timeout": 1.0,
-    "event_send_timeout": 1.0,
-    "event_media_timeout": 1.0,
-    "event_ai_timeout": 1.0,
-    "event_callback_timeout": 0.1,
-    "event_callback_retries": 1,
-}
 
 
 def _event_budget_minimum(name: str):
@@ -366,20 +321,18 @@ def _normalize_optional_text(value):
 
 class WaitAction(SignAction):
     action: Literal[SupportAction.WAIT] = SupportAction.WAIT
-    seconds: int = Field(..., ge=1, le=300)
+    seconds: int = Field(..., ge=WAIT_MIN, le=WAIT_MAX)
 
-    @validator("seconds", pre=True)
+    @field_validator("seconds", mode="before")
     def validate_seconds(cls, value):
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError("等待秒数必须为 1–300 的整数")
-        return value
+        return validate_wait_seconds(value)
 
 
 class SendTextAction(SignAction):
     action: Literal[SupportAction.SEND_TEXT] = SupportAction.SEND_TEXT
     text: str
 
-    @validator("text", pre=True, always=True)
+    @field_validator("text", mode="before")
     def normalize_text(cls, value):
         return _normalize_required_text(value)
 
@@ -388,7 +341,7 @@ class SendDiceAction(SignAction):
     action: Literal[SupportAction.SEND_DICE] = SupportAction.SEND_DICE
     dice: Union[Literal["🎲", "🎯", "🏀", "⚽", "🎳", "🎰"], str]
 
-    @validator("dice", pre=True, always=True)
+    @field_validator("dice", mode="before")
     def normalize_dice(cls, value):
         return _normalize_required_text(value)
 
@@ -399,7 +352,7 @@ class ClickKeyboardByTextAction(SignAction):
     )
     text: str
 
-    @validator("text", pre=True, always=True)
+    @field_validator("text", mode="before")
     def normalize_text(cls, value):
         return _normalize_required_text(value)
 
@@ -425,11 +378,11 @@ class ReplyByImageRecognitionAction(SignAction):
     captcha_case: Literal["preserve", "upper", "lower"] = "preserve"
     reply_to_message: bool = False
 
-    @validator("caption_pattern", pre=True, always=True)
+    @field_validator("caption_pattern", mode="before")
     def normalize_caption_pattern(cls, value):
         return _normalize_optional_text(value)
 
-    @validator("captcha_lengths", pre=True, always=True)
+    @field_validator("captcha_lengths", mode="before")
     def normalize_captcha_lengths(cls, value):
         if value in ("", None):
             return []
@@ -446,20 +399,20 @@ class ReplyByImageRecognitionAction(SignAction):
                 lengths.append(length)
         return sorted(set(lengths))
 
-    @validator("captcha_charset", pre=True, always=True)
+    @field_validator("captcha_charset", mode="before")
     def normalize_captcha_charset(cls, value):
         if value is None:
             return None
         text = "".join(dict.fromkeys(str(value).strip()))
         return text or None
 
-    @validator("captcha_case", pre=True, always=True)
+    @field_validator("captcha_case", mode="before")
     def normalize_captcha_case(cls, value):
         if value in ("", None):
             return "preserve"
         return str(value).strip().lower()
 
-    @validator("reply_to_message", pre=True, always=True)
+    @field_validator("reply_to_message", mode="before")
     def normalize_reply_to_message(cls, value):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             raise ValueError("识图回复动作的 reply_to_message 必须为布尔值")
@@ -484,10 +437,9 @@ class AssertSuccessByTextAction(SignAction):
     )
     keywords: List[str]
 
-    @validator(
+    @field_validator(
         "keywords",
-        pre=True,
-        always=True,
+        mode="before",
     )
     def normalize_keywords(cls, value):
         return _normalize_string_list(value)
@@ -529,37 +481,35 @@ class SignChatV3(BaseJSONConfig):
     event_callback_retries: Optional[int] = None  # 事件引擎按钮 callback RPC 重试次数
     event_ai_fallback: Optional[bool] = None  # 事件引擎未知后续交互是否启用 AI 兜底
 
-    @validator("chat_id", pre=True)
+    @field_validator("chat_id", mode="before")
     def normalize_chat_id(cls, value):
         return _normalize_required_chat_id(value)
 
-    @validator("name", pre=True, always=True)
+    @field_validator("name", mode="before")
     def normalize_name(cls, value):
         return _normalize_optional_text(value)
 
-    @validator(
+    @field_validator(
         "delete_after",
-        pre=True,
-        always=True,
+        mode="before",
     )
     def normalize_optional_delete_after(cls, value):
         if isinstance(value, bool):
             raise ValueError("delete_after 必须为数字")
         return _normalize_optional_int(value, minimum=0)
 
-    @validator(
+    @field_validator(
         "event_retries",
         "event_history_limit",
         "event_history_failure_threshold",
-        pre=True,
-        always=True,
+        mode="before",
     )
-    def normalize_optional_budget_int(cls, value, field):
+    def normalize_optional_budget_int(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
-        return _normalize_optional_int(value, minimum=_event_budget_minimum(field.name))
+            raise ValueError(f"{info.field_name} 必须为数字")
+        return _normalize_optional_int(value, minimum=_event_budget_minimum(info.field_name))
 
-    @validator("event_callback_retries", pre=True, always=True)
+    @field_validator("event_callback_retries", mode="before")
     def normalize_optional_positive_int(cls, value):
         if isinstance(value, bool):
             raise ValueError("event_callback_retries 必须为数字")
@@ -568,22 +518,21 @@ class SignChatV3(BaseJSONConfig):
             minimum=_event_budget_minimum("event_callback_retries"),
         )
 
-    @validator(
+    @field_validator(
         "event_timeout",
         "event_action_timeout",
         "event_send_timeout",
         "event_media_timeout",
         "event_ai_timeout",
         "event_history_rpc_timeout",
-        pre=True,
-        always=True,
+        mode="before",
     )
-    def normalize_optional_budget_positive_float(cls, value, field):
+    def normalize_optional_budget_positive_float(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
-        return _normalize_optional_float(value, minimum=_event_budget_minimum(field.name))
+            raise ValueError(f"{info.field_name} 必须为数字")
+        return _normalize_optional_float(value, minimum=_event_budget_minimum(info.field_name))
 
-    @validator("event_callback_timeout", pre=True, always=True)
+    @field_validator("event_callback_timeout", mode="before")
     def normalize_optional_callback_timeout(cls, value):
         if isinstance(value, bool):
             raise ValueError("event_callback_timeout 必须为数字")
@@ -592,19 +541,18 @@ class SignChatV3(BaseJSONConfig):
             minimum=_event_budget_minimum("event_callback_timeout"),
         )
 
-    @validator(
+    @field_validator(
         "event_retry_wait",
         "event_history_rescue_interval",
         "event_history_result_max_age",
-        pre=True,
-        always=True,
+        mode="before",
     )
-    def normalize_optional_budget_non_negative_float(cls, value, field):
+    def normalize_optional_budget_non_negative_float(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
-        return _normalize_optional_float(value, minimum=_event_budget_minimum(field.name))
+            raise ValueError(f"{info.field_name} 必须为数字")
+        return _normalize_optional_float(value, minimum=_event_budget_minimum(info.field_name))
 
-    @validator("event_ai_fallback", pre=True, always=True)
+    @field_validator("event_ai_fallback", mode="before")
     def normalize_optional_bool(cls, value):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             raise ValueError("event_ai_fallback 必须为布尔值")
@@ -728,17 +676,17 @@ class SignConfigV3(BaseJSONConfig):
     retry_count: int = 0  # 失败重试次数
     engine: Literal["event"] = "event"  # 执行引擎：消息事件驱动
 
-    @validator("engine", pre=True, always=True)
+    @field_validator("engine", mode="before")
     def force_event_engine(cls, _value):
         return "event"
 
-    @validator("random_seconds", "retry_count", pre=True, always=True)
-    def normalize_non_negative_int(cls, value, field):
+    @field_validator("random_seconds", "retry_count", mode="before")
+    def normalize_non_negative_int(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
+            raise ValueError(f"{info.field_name} 必须为数字")
         return _normalize_int(value, default=0, minimum=0)
 
-    @validator("sign_interval", pre=True, always=True)
+    @field_validator("sign_interval", mode="before")
     def normalize_sign_interval(cls, value):
         if isinstance(value, bool):
             raise ValueError("sign_interval 必须为数字")
@@ -769,11 +717,14 @@ class HttpCallback(BaseModel):
     method: Literal["post"] = "post"
 
 
+ChatIdentifier = Annotated[Union[int, str], Field(union_mode="left_to_right")]
+
+
 class MatchConfig(BaseJSONConfig):
-    chat_id: Union[int, str] = None  # 聊天id或username
+    chat_id: Optional[ChatIdentifier] = None  # 聊天id或username
     rule: MatchRuleT = "exact"  # 匹配规则
     rule_value: Optional[str] = None  # 规则值
-    from_user_ids: Optional[List[Union[int, str]]] = (
+    from_user_ids: Optional[List[ChatIdentifier]] = (
         None  # 发送者id或username，为空时，匹配所有人
     )
     always_ignore_me: bool = False  # 总是忽略自己发送的消息
@@ -783,7 +734,7 @@ class MatchConfig(BaseJSONConfig):
     send_text_search_regex: Optional[str] = None  # 用正则表达式从消息中提取发送内容
     delete_after: Optional[int] = None
     ignore_case: bool = True  # 忽略大小写
-    forward_to_chat_id: Optional[Union[int, str]] = (
+    forward_to_chat_id: Optional[ChatIdentifier] = (
         None  # 转发消息到该聊天，默认为消息来源
     )
     external_forwards: Optional[List[Union[UDPForward, HttpCallback]]] = (

@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 import gc
 import json
 import os
@@ -19,9 +20,11 @@ sys.path.insert(0, str(ROOT))
 parser = argparse.ArgumentParser()
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--serve", type=int)
+parser.add_argument("--recover-task", action="store_true")
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 data = tempfile.TemporaryDirectory(prefix="tg-convergence-")
+atexit.register(data.cleanup)
 os.environ.update(APP_DATA_DIR=data.name, APP_DATABASE_URL=f"sqlite:///{data.name}/test.sqlite",
                   APP_SECRET_KEY="isolated-convergence-secret", TG_API_ID="1234", TG_API_HASH="synthetic")
 
@@ -32,6 +35,7 @@ import backend.models
 from backend.main import app
 from backend.core.database import get_engine, get_session_local
 from backend.core.schema_migrator import upgrade_schema
+from backend.utils.timezone import utcnow_naive
 from backend.core.auth import create_access_token
 from backend.core.csrf import create_csrf_token
 from backend.core.security import hash_password, verify_password
@@ -47,12 +51,13 @@ from pyrogram.types import Message, Chat, User as TelegramUser
 from tg_signer.core import UserSigner
 
 engine = get_engine()
+atexit.register(engine.dispose)
 upgrade_schema(engine)
 with get_session_local()() as db:
     db.add(User(username="review", password_hash=hash_password("Review123!")))
     for i in range(25):
         db.add(AccountSession(account_name=f"acct{i:02}", session_string="synthetic", remark=f"Remark {i}"))
-    db.add(AccountChatCacheMeta(account_name="acct00", last_cached_at=datetime.utcnow()))
+    db.add(AccountChatCacheMeta(account_name="acct00", last_cached_at=utcnow_naive()))
     db.flush()
     for i in range(200):
         db.add(AccountChatCacheItem(account_name="acct00", chat_id=i+1, title=f"Chat {i:03}", chat_type="private"))
@@ -161,7 +166,7 @@ def run_http():
             transport["fail"] = False
             with get_session_local()() as db:
                 db.query(AccountChatCacheMeta).filter_by(account_name="acct00").update(
-                    {"last_cached_at": datetime.utcnow()-timedelta(days=2)})
+                    {"last_cached_at": utcnow_naive()-timedelta(days=2)})
                 db.commit()
             calls = transport["calls"]
             assert http.get("/api/sign-tasks/chats/acct00?auto_refresh_if_expired=true&include_items=false").status_code == 200
@@ -193,12 +198,15 @@ def run_http():
         response = http.post("/api/user/totp/setup")
         assert response.status_code == 200, response.text
         secret = response.json()["secret"]
-        response = http.post("/api/user/totp/enable", json={"totp_code":pyotp.TOTP(secret).now()})
+        totp = pyotp.TOTP(secret)
+        bits = len(totp.byte_secret()) * 8
+        assert bits >= 128
+        response = http.post("/api/user/totp/enable", json={"totp_code":totp.now()})
         assert response.status_code == 200, response.text
         with get_session_local()() as db:
             user = db.query(User).filter_by(username="renamed").one()
             assert verify_password("Updated123!", user.password_hash) and user.totp_secret == secret
-        receipts["user_mutations"] = {"password": True, "username": True, "totp": True}
+        receipts["user_mutations"] = {"password": True, "username": True, "totp": True, "totp_bits": bits}
 
 
 async def run_messages():
@@ -247,12 +255,15 @@ else:
     from backend.models.sign_task_run import SignTaskRun
 
     with get_session_local().begin() as db:
+        if args.recover_task:
+            db.add(SignTaskConfig(account_name="acct00", task_name="Recovered task",
+                                  enabled=False, sign_at="09:00", config_json="{"))
         for account, task in (("acct00", "First account"), ("acct24", "Second account")):
             db.add(SignTaskConfig(account_name=account, task_name=task, enabled=False,
                                   sign_at="0 6 1 1 *", config_json=json.dumps({
                                       "chats":[{"chat_id":123,"actions":[{"action":1,"text":"test"}]}]
                                   })))
-        stamp = datetime.utcnow()
+        stamp = utcnow_naive()
         for message in ("earlier row", "later row"):
             db.add(SignTaskRun(account_name="acct00", task_name="First account",
                                created_at=stamp, success=True, message=message))
@@ -264,7 +275,16 @@ else:
             controls["requests"].append(str(request.url.path) + "?" + str(request.url.query))
             if request.url.path.endswith("/search"):
                 await asyncio.sleep(controls["search_delay"])
-        return await call_next(request)
+        response = await call_next(request)
+        if (args.recover_task and request.url.path == "/api/sign-tasks/scheduler/status"
+                and request.query_params.get("account_name") == "acct00" and response.status_code == 200):
+            # Repair after the first status read. Let the real scheduler and page retry.
+            with get_session_local().begin() as db:
+                db.query(SignTaskConfig).filter_by(account_name="acct00", task_name="Recovered task").update({
+                    "config_json": json.dumps({"chats": [{"chat_id": 123, "actions": [{"action": 1, "text": "ok"}]}]})
+                })
+            args.recover_task = False
+        return response
 
     @app.post("/__e2e/control")
     async def control(request: Request, user=Depends(get_current_user_readonly)):

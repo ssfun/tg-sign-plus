@@ -10,32 +10,33 @@ authors = [
     { name = "Amchii", email = "finethankuandyou@gmail.com" }
 ]
 license = "BSD-3-Clause"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 classifiers = [
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3 :: Only"
 ]
 dependencies = [
-    "kurigram>=2.2.12,<2.3",
+    "kurigram>=2.2.28,<2.3",
     "click",
-    "pydantic<2",
+    "pydantic>=2.14,<3",
+    "pydantic-settings>=2.10,<3",
     "openai",
     "croniter",
     "json_repair",
     "typing-extensions",
     "httpx[socks]",
-    "fastapi>=0.109.2",
+    "fastapi>=0.168.1,<0.169",
     "uvicorn[standard]",
-    "sqlalchemy",
-    "apscheduler",
+    "alembic>=1.16,<2",
+    "sqlalchemy>=2.1,<2.2",
+    "apscheduler>=3.11.3,<4",
     "python-jose[cryptography]",
     "python-multipart",
     "pyotp",
-    "passlib[bcrypt]==1.7.4",
-    "bcrypt<4.1",
+    "pwdlib[argon2]>=0.3,<1",
+    "bcrypt>=5,<6",
     "qrcode[pil]",
     "slowapi>=0.1.9",
-    "fastapi-csrf-protect>=0.3.0",
     "psycopg2-binary>=2.9.9",
 ]
 

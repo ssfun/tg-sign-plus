@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
-
 from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
 
 from backend.core.database import Base
+from backend.utils.timezone import utcnow_naive
 
 
 class RefreshToken(Base):
@@ -16,5 +15,5 @@ class RefreshToken(Base):
     expires_at = Column(DateTime, nullable=False, index=True)
     revoked_at = Column(DateTime, nullable=True)
     replaced_by_token_hash = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow_naive, nullable=False)
     last_used_at = Column(DateTime, nullable=True)

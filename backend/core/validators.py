@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from backend.core.constants import PASSWORD_MIN_LENGTH
+from backend.core.constants import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
 
 
 # 账号名模式：仅允许字母、数字、下划线、连字符，长度 1-64
@@ -81,7 +81,7 @@ def validate_password_strength(password: str) -> str:
     """验证密码强度
 
     要求：
-    - 至少 8 位
+    - 8 至 128 位
     - 包含小写字母
     - 包含大写字母
     - 包含数字
@@ -100,6 +100,8 @@ def validate_password_strength(password: str) -> str:
 
     if len(password) < PASSWORD_MIN_LENGTH:
         raise ValidationError(f"密码长度至少 {PASSWORD_MIN_LENGTH} 位")
+    if len(password) > PASSWORD_MAX_LENGTH:
+        raise ValidationError(f"密码长度最多 {PASSWORD_MAX_LENGTH} 位")
 
     if not re.search(r'[a-z]', password):
         raise ValidationError("密码必须包含小写字母")

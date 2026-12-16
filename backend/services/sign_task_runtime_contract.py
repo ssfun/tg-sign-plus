@@ -1,9 +1,31 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Sequence
+from typing import Any, Dict, Sequence
 
-from tg_signer.event_contract import (
+from tg_signer_contracts.actions import (
+    SUPPORT_ACTION_IDS as SUPPORT_ACTION_IDS,
+    SUPPORT_ACTION_REQUIRED_FIELDS as SUPPORT_ACTION_REQUIRED_FIELDS,
+    SUPPORT_ACTION_OPTIONAL_KEYWORD_FIELDS as SUPPORT_ACTION_OPTIONAL_KEYWORD_FIELDS,
+    SUPPORT_ACTION_DEPRECATED_ASSERT_KEYWORD_FIELDS as SUPPORT_ACTION_DEPRECATED_ASSERT_KEYWORD_FIELDS,
+    SUPPORT_ACTION_CAPTCHA_CASE_VALUES as SUPPORT_ACTION_CAPTCHA_CASE_VALUES,
+    SUPPORT_ACTION_REPLY_IMAGE_FIELDS as SUPPORT_ACTION_REPLY_IMAGE_FIELDS,
+    SUPPORT_ACTION_REPLY_IMAGE_ID as SUPPORT_ACTION_REPLY_IMAGE_ID,
+    SUPPORT_ACTION_ASSERT_SUCCESS_ID as SUPPORT_ACTION_ASSERT_SUCCESS_ID,
+    normalize_action_text_list as normalize_action_text_list,
+    normalize_sign_action as normalize_sign_action,
+    normalize_sign_actions as normalize_sign_actions,
+)
+from tg_signer_contracts.budgets import (
+    RuntimeNumericBudgetField as RuntimeNumericBudgetField,
+    RuntimeBooleanCountField as RuntimeBooleanCountField,
+    EVENT_NUMERIC_BUDGET_FIELDS as EVENT_NUMERIC_BUDGET_FIELDS,
+    EVENT_NUMERIC_BUDGET_MINIMUMS as EVENT_NUMERIC_BUDGET_MINIMUMS,
+    EVENT_NUMERIC_BUDGET_INT_FIELDS as EVENT_NUMERIC_BUDGET_INT_FIELDS,
+    EVENT_BOOLEAN_COUNT_FIELDS as EVENT_BOOLEAN_COUNT_FIELDS,
+    EVENT_CHAT_RUNTIME_CONFIG_FIELDS as EVENT_CHAT_RUNTIME_CONFIG_FIELDS,
+)
+from tg_signer_contracts.events import (
     EVENT_ENGINE_CAPTCHA_RESULT_TEXT_PREEMPTED,
     EVENT_ENGINE_MESSAGE_PROCESSING_CANCELLED,
     EVENT_ENGINE_BUTTON_CALLBACK_RELEASED_FOR_RETRY,
@@ -381,32 +403,6 @@ EVENT_CLIENT_STARTUP_RETRY_FIELDS = (
 EVENT_ENGINE_NAME = "event"
 RUNTIME_CONTRACT_VERSION = 1
 
-SUPPORT_ACTION_IDS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-SUPPORT_ACTION_REQUIRED_FIELDS = {
-    1: ("text",),
-    2: ("dice",),
-    3: ("text",),
-    9: ("keywords",),
-}
-SUPPORT_ACTION_OPTIONAL_KEYWORD_FIELDS = ()
-SUPPORT_ACTION_DEPRECATED_ASSERT_KEYWORD_FIELDS = (
-    "checked_keywords",
-    "retry_keywords",
-    "fail_keywords",
-    "account_fail_keywords",
-    "ignore_keywords",
-)
-SUPPORT_ACTION_CAPTCHA_CASE_VALUES = ("preserve", "upper", "lower")
-SUPPORT_ACTION_REPLY_IMAGE_FIELDS = (
-    "caption_pattern",
-    "captcha_lengths",
-    "captcha_charset",
-    "captcha_case",
-    "reply_to_message",
-)
-SUPPORT_ACTION_REPLY_IMAGE_ID = 6
-SUPPORT_ACTION_ASSERT_SUCCESS_ID = 9
-
 RUNTIME_REQUIRED_FIELDS = ("engine", "chat_count")
 RUNTIME_RECOMMENDED_FIELDS = (
     "runtime_contract_version",
@@ -430,284 +426,6 @@ WORKER_RECOMMENDED_FIELDS = (
 )
 
 
-def normalize_action_text_list(values: Any, *, field_name: str) -> list[str]:
-    if isinstance(values, str):
-        values = [item.strip() for item in values.split("#")]
-    if not isinstance(values, list):
-        raise ValueError(f"成功判定动作的 {field_name} 必须为数组")
-    normalized: list[str] = []
-    seen = set()
-    for item in values:
-        if not isinstance(item, str):
-            raise ValueError(f"成功判定动作的 {field_name} 必须为字符串数组")
-        text = item.strip()
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        normalized.append(text)
-    return normalized
-
-
-def _normalize_required_action_text(action: Dict[str, Any], field_name: str) -> None:
-    value = action.get(field_name)
-    if not isinstance(value, str):
-        action_id = action.get("action")
-        raise ValueError(f"动作 {action_id} 的 {field_name} 必须为字符串")
-    action[field_name] = value.strip()
-
-
-def _normalize_captcha_lengths(value: Any) -> list[int] | None:
-    if value in (None, ""):
-        return None
-    if not isinstance(value, list):
-        raise ValueError("识图回复动作的 captcha_lengths 必须为数组")
-    lengths: list[int] = []
-    for item in value:
-        if isinstance(item, bool):
-            raise ValueError("识图回复动作的 captcha_lengths 必须为正整数")
-        try:
-            length = int(item)
-        except (TypeError, ValueError):
-            raise ValueError("识图回复动作的 captcha_lengths 必须为正整数")
-        if length <= 0:
-            raise ValueError("识图回复动作的 captcha_lengths 必须为正整数")
-        lengths.append(length)
-    return sorted(set(lengths))
-
-
-def _normalize_reply_image_action_config(action: Dict[str, Any]) -> None:
-    caption_pattern = action.get("caption_pattern")
-    if caption_pattern is not None:
-        if not isinstance(caption_pattern, str):
-            raise ValueError("识图回复动作的 caption_pattern 必须为字符串")
-        normalized_caption = caption_pattern.strip()
-        if normalized_caption:
-            action["caption_pattern"] = normalized_caption
-        else:
-            action.pop("caption_pattern", None)
-
-    normalized_lengths = _normalize_captcha_lengths(action.get("captcha_lengths"))
-    if not normalized_lengths:
-        action.pop("captcha_lengths", None)
-    else:
-        action["captcha_lengths"] = normalized_lengths
-
-    captcha_charset = action.get("captcha_charset")
-    if captcha_charset is not None:
-        if not isinstance(captcha_charset, str):
-            raise ValueError("识图回复动作的 captcha_charset 必须为字符串")
-        normalized_charset = "".join(dict.fromkeys(captcha_charset.strip()))
-        if normalized_charset:
-            action["captcha_charset"] = normalized_charset
-        else:
-            action.pop("captcha_charset", None)
-
-    captcha_case = action.get("captcha_case")
-    if captcha_case in (None, ""):
-        action.pop("captcha_case", None)
-    else:
-        normalized_case = str(captcha_case).strip().lower()
-        if normalized_case not in SUPPORT_ACTION_CAPTCHA_CASE_VALUES:
-            raise ValueError(
-                "识图回复动作的 captcha_case 必须为 preserve、upper 或 lower"
-            )
-        action["captcha_case"] = normalized_case
-
-    if "reply_to_message" in action and not isinstance(action["reply_to_message"], bool):
-        raise ValueError("识图回复动作的 reply_to_message 必须为布尔值")
-
-
-def normalize_sign_action(action: Dict[str, Any]) -> Dict[str, Any]:
-    normalized = dict(action)
-    raw_id = normalized.get("action")
-    if isinstance(raw_id, bool) or (isinstance(raw_id, float) and not raw_id.is_integer()):
-        raise ValueError("动作类型必须为整数")
-    try:
-        action_id = int(normalized.get("action", 0) or 0)
-    except (TypeError, ValueError):
-        raise ValueError("动作类型必须为数字")
-    if action_id not in SUPPORT_ACTION_IDS:
-        raise ValueError(f"不支持的动作类型: {action_id}")
-    normalized["action"] = action_id
-
-    for field_name in SUPPORT_ACTION_REQUIRED_FIELDS.get(action_id, ()):
-        value = normalized.get(field_name)
-        if isinstance(value, str):
-            if not value.strip():
-                raise ValueError(f"动作 {action_id} 的 {field_name} 不能为空")
-        elif value in (None, []):
-            raise ValueError(f"动作 {action_id} 缺少必填字段 {field_name}")
-        if field_name != "keywords":
-            _normalize_required_action_text(normalized, field_name)
-
-    if action_id == 10:
-        seconds = normalized.get("seconds")
-        if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= 300:
-            raise ValueError("等待秒数必须为 1–300 的整数")
-
-    if action_id == SUPPORT_ACTION_REPLY_IMAGE_ID:
-        _normalize_reply_image_action_config(normalized)
-
-    if action_id == SUPPORT_ACTION_ASSERT_SUCCESS_ID:
-        for field_name in SUPPORT_ACTION_DEPRECATED_ASSERT_KEYWORD_FIELDS:
-            normalized.pop(field_name, None)
-        keywords = normalized.get("keywords")
-        if not isinstance(keywords, list):
-            raise ValueError("成功判定动作的 keywords 必须为数组")
-        normalized_keywords = normalize_action_text_list(
-            keywords,
-            field_name="keywords",
-        )
-        if not normalized_keywords:
-            raise ValueError("成功判定动作至少需要一个关键字")
-        normalized["keywords"] = normalized_keywords
-        for field_name in SUPPORT_ACTION_OPTIONAL_KEYWORD_FIELDS:
-            values = normalized.get(field_name)
-            if values is None:
-                continue
-            normalized_values = normalize_action_text_list(
-                values,
-                field_name=field_name,
-            )
-            if normalized_values:
-                normalized[field_name] = normalized_values
-            else:
-                normalized.pop(field_name, None)
-
-    return normalized
-
-
-def normalize_sign_actions(actions: Sequence[Dict[str, Any]]) -> list[Dict[str, Any]]:
-    if not actions:
-        raise ValueError("动作列表不能为空")
-    normalized_actions: list[Dict[str, Any]] = []
-    for action in actions:
-        if not isinstance(action, dict):
-            raise ValueError("动作必须为对象")
-        normalized_actions.append(normalize_sign_action(action))
-    return normalized_actions
-
-
-@dataclass(frozen=True)
-class RuntimeNumericBudgetField:
-    source: str
-    snapshot_key: str
-    caster: Callable[[Any], int | float]
-    minimum: int | float
-    detail_label: str
-    state_key: str
-    summary_key: str
-
-
-@dataclass(frozen=True)
-class RuntimeBooleanCountField:
-    source: str
-    enabled_count_key: str
-    disabled_count_key: str
-    detail_label: str
-    summary_enabled_key: str
-    summary_disabled_key: str
-
-
-EVENT_NUMERIC_BUDGET_FIELDS = (
-    RuntimeNumericBudgetField("event_timeout", "max_event_timeout", float, 1.0, "event_timeout", "timeout", "event_timeout"),
-    RuntimeNumericBudgetField(
-        "event_retries",
-        "max_event_retries",
-        int,
-        0,
-        "event_retries",
-        "max_inline_retries",
-        "max_inline_retries",
-    ),
-    RuntimeNumericBudgetField("event_retry_wait", "max_event_retry_wait", float, 0.0, "retry_wait", "retry_wait", "retry_wait"),
-    RuntimeNumericBudgetField("event_history_limit", "max_event_history_limit", int, 0, "history_limit", "history_limit", "history_limit"),
-    RuntimeNumericBudgetField(
-        "event_history_failure_threshold",
-        "max_event_history_failure_threshold",
-        int,
-        0,
-        "history_failure_threshold",
-        "history_failure_threshold",
-        "history_failure_threshold",
-    ),
-    RuntimeNumericBudgetField(
-        "event_history_rescue_interval",
-        "max_event_history_rescue_interval",
-        float,
-        0.0,
-        "history_rescue_interval",
-        "history_rescue_interval",
-        "history_rescue_interval",
-    ),
-    RuntimeNumericBudgetField(
-        "event_history_rpc_timeout",
-        "max_event_history_rpc_timeout",
-        float,
-        1.0,
-        "history_rpc_timeout",
-        "history_rpc_timeout",
-        "history_rpc_timeout",
-    ),
-    RuntimeNumericBudgetField(
-        "event_history_result_max_age",
-        "max_event_history_result_max_age",
-        float,
-        0.0,
-        "history_result_max_age",
-        "history_result_max_age",
-        "history_result_max_age",
-    ),
-    RuntimeNumericBudgetField(
-        "event_action_timeout",
-        "max_event_action_timeout",
-        float,
-        1.0,
-        "action_timeout",
-        "action_timeout",
-        "action_timeout",
-    ),
-    RuntimeNumericBudgetField("event_send_timeout", "max_event_send_timeout", float, 1.0, "send_timeout", "send_timeout", "send_timeout"),
-    RuntimeNumericBudgetField("event_media_timeout", "max_event_media_timeout", float, 1.0, "media_timeout", "media_timeout", "media_timeout"),
-    RuntimeNumericBudgetField("event_ai_timeout", "max_event_ai_timeout", float, 1.0, "ai_timeout", "ai_timeout", "ai_timeout"),
-    RuntimeNumericBudgetField(
-        "event_callback_timeout",
-        "max_event_callback_timeout",
-        float,
-        0.1,
-        "callback_timeout",
-        "callback_timeout",
-        "callback_timeout",
-    ),
-    RuntimeNumericBudgetField(
-        "event_callback_retries",
-        "max_event_callback_retries",
-        int,
-        1,
-        "callback_retries",
-        "callback_retries",
-        "callback_retries",
-    ),
-)
-EVENT_NUMERIC_BUDGET_MINIMUMS = {
-    field.source: field.minimum for field in EVENT_NUMERIC_BUDGET_FIELDS
-}
-EVENT_NUMERIC_BUDGET_INT_FIELDS = tuple(
-    field.source for field in EVENT_NUMERIC_BUDGET_FIELDS if field.caster is int
-)
-EVENT_BOOLEAN_COUNT_FIELDS = (
-    RuntimeBooleanCountField(
-        "event_ai_fallback",
-        "event_ai_fallback_enabled_count",
-        "event_ai_fallback_disabled_count",
-        "ai_fallback",
-        "ai_fallback_enabled_count",
-        "ai_fallback_disabled_count",
-    ),
-)
-EVENT_CHAT_RUNTIME_CONFIG_FIELDS = tuple(
-    field.source for field in EVENT_NUMERIC_BUDGET_FIELDS
-) + tuple(field.source for field in EVENT_BOOLEAN_COUNT_FIELDS)
 EVENT_RUNTIME_SHAPE_SUMMARY_FIELDS = (
     "chat_count",
     "event_chat_count",

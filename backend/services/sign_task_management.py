@@ -20,7 +20,7 @@ class SignTaskManagementService:
         self, get_last_run_infos, account_name: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         tasks = [
-            normalize_event_task_config(t) for t in self._config_repo.list_configs(account_name)
+            normalize_event_task_config(t) for t in self._config_repo.list_configs(account_name, invalid=set())
         ]
         if tasks:
             summaries = get_last_run_infos(account_name)

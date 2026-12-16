@@ -144,3 +144,50 @@ export async function verifyTaskIsolation(p, root) {
  await fs.writeFile(root+'/task-isolation.json',JSON.stringify({...state, equalTimestamps:true},null,2));
  console.log(state);
 }
+
+// Open the acct00 create dialog on a fresh, isolated convergence server.
+export async function verifyActionEditor(page, root) {
+  await page.waitForSelector('[data-chat-id="1"]');
+  await page.click('[data-chat-id="1"]');
+  await page.fill('#task-name-input', 'EditorSmoke');
+  await page.fill('.task-action input', '/sign');
+  await page.click('button:has-text("添加动作")');
+  await page.selectOption('select[aria-label="动作 2 类型"]', 'wait');
+  const inputValue = selector => page.evaluate(s => document.querySelector(s)?.value, selector);
+  const wait = 'input[aria-label="等待秒数"]';
+  await page.fill(wait, '301');
+  await page.waitForSelector(wait + '[aria-invalid="true"]');
+  await page.click('[role="dialog"] button:has-text("新增任务")');
+  await page.waitForSelector('text="等待秒数必须为 1–300 的整数"');
+  await page.fill(wait, '1');
+  // Confirm that the mobile footer stays clickable even while the error is shown.
+  const viewport = await page.evaluate(() => {
+    const button = [...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent.includes("新增任务"));
+    const rect = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    if (!button.contains(hit)) throw Error("The wait error obscures the submit button");
+    return innerWidth;
+  });
+  await page.click('[role="dialog"] button:has-text("新增任务")');
+  const card = '.glass-panel:has(h3[title="EditorSmoke"])';
+  async function edit() {
+    await page.click(card + ' button[aria-label="更多操作"]');
+    await page.click('text="编辑任务"');
+    await page.waitForSelector(wait);
+  }
+  await edit();
+  if (await inputValue(wait) !== '1') throw Error('Wait lost on create');
+  await page.fill(wait, '2');
+  await page.click('button:has-text("保存修改")');
+  await page.waitForSelector('[role="dialog"]', {state: 'detached'});
+  await page.reload();
+  await edit();
+  if (await inputValue(wait) !== '2') throw Error('Wait lost on update');
+  if (await inputValue('.task-action input[placeholder="发送的文本内容"]') !== '/sign') {
+    throw Error('Send action lost on update');
+  }
+  await page.click('button[aria-label="Close modal"]');
+  await fs.writeFile(root + '/action-editor.json', JSON.stringify({
+    viewport, invalidWaitBlocked: true, footerAccessible: true, createdWait: 1, updatedWait: 2, preservedText: '/sign'
+  }, null, 2));
+}

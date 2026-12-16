@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ensureAccessToken, logout } from "../../../lib/auth";
 import { listSignTasks, deleteSignTask, runSignTask, getSignTaskHistory, getSignTaskHistoryState, createSignTask, updateSignTask, setSignTaskEnabled, exportSignTask, importSignTask, getSchedulerStatus, SignTask, SignTaskChat, SignTaskHistoryItem, CreateSignTaskRequest, SchedulerStatus } from "../../../lib/api";
-import { Plus, Trash, Spinner, ArrowClockwise, ListDashes, DotsThreeVertical, Robot, MathOperations, Copy, ClipboardText, Lightning, CaretLeft, Gear, SignOut } from "@phosphor-icons/react";
+import { Plus, Spinner, ArrowClockwise, ListDashes, Copy, ClipboardText, Lightning, CaretLeft, Gear, SignOut } from "@phosphor-icons/react";
 import { ToastContainer, useToast } from "../../../components/ui/toast";
 import { PageLoading } from "../../../components/ui/page-loading";
 import { EmptyState } from "../../../components/ui/empty-state";
@@ -22,10 +22,12 @@ import { useLanguage } from "../../../context/LanguageContext";
 
 import { HistoryLogView, formatFlowDateTime, runSummaryStatusLabel, runSummaryTone, compactRunSummaryParts, getHistoryDiagnostics, formatHistoryForAi, formatHistoryRawJson, HistoryFlowGroups } from "./task-history";
 
+import { TaskActionEditor } from "./task-action-editor";
+import { WAIT_MIN, WAIT_MAX } from "../../../lib/api/generated";
 import { TaskItem } from "./task-item";
 import { ChatPicker } from "./chat-picker";
 
-import { isValidWaitSeconds, ActionTypeOption, TaskFormAction, isSuccessAssertionAction, TaskFormState, defaultTaskAction, toSuccessKeywords, initialTaskForm, DICE_OPTIONS } from "./task-form";
+import { isValidWaitSeconds, TaskFormAction, isSuccessAssertionAction, TaskFormState, toSuccessKeywords, initialTaskForm } from "./task-form";
 
 import { TaskAdvancedSettings } from "./task-advanced-settings";
 import { chatToForm, formToChat, replaceEditedChat, findInvalidChatIndex } from "./task-form";
@@ -129,24 +131,6 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
     const [checking, setChecking] = useState(true);
     const isZh = language === "zh";
     const taskNamePlaceholder = isZh ? "\u7559\u7A7A\u4F7F\u7528\u9ED8\u8BA4\u540D\u79F0" : "Leave empty to use default name";
-    const sendTextLabel = isZh ? "\u53D1\u9001\u6587\u672C\u6D88\u606F" : "Send Text Message";
-    const clickTextButtonLabel = isZh ? "\u70B9\u51FB\u6587\u5B57\u6309\u94AE" : "Click Text Button";
-    const sendDiceLabel = isZh ? "\u53D1\u9001\u9AB0\u5B50" : "Send Dice";
-    const aiVisionLabel = isZh ? "AI\u8BC6\u56FE" : "AI Vision";
-    const aiCalcLabel = isZh ? "AI\u8BA1\u7B97" : "AI Calculate";
-    const aiPoetryLabel = isZh ? "AI\u586B\u8BD7" : "AI Poetry Fill";
-    const assertSuccessLabel = isZh ? "\u6210\u529F\u5224\u5B9A" : "Success Assertion";
-    const sendTextPlaceholder = isZh ? "\u53D1\u9001\u7684\u6587\u672C\u5185\u5BB9" : "Text to send";
-    const clickButtonPlaceholder = isZh ? "\u8F93\u5165\u6309\u94AE\u6587\u5B57\uFF0C\u4E0D\u8981\u8868\u60C5\uFF01" : "Button text to click, no emoji";
-    const assertSuccessPlaceholder = isZh ? "\u591A\u4E2A\u5173\u952E\u5B57\u7528 # \u5206\u9694" : "Separate keywords with #";
-    const aiVisionSendModeLabel = isZh ? "\u8BC6\u56FE\u540E\u53D1\u6587\u672C" : "Vision -> Send Text";
-    const aiVisionClickModeLabel = isZh ? "\u8BC6\u56FE\u540E\u70B9\u6309\u94AE" : "Vision -> Click Button";
-    const aiVisionCaptionPatternPlaceholder = isZh ? "caption 正则，如：请输入验证码" : "Caption regex, e.g. captcha";
-    const aiVisionCaptchaLengthsPlaceholder = isZh ? "长度，如：4 或 4,5" : "Lengths, e.g. 4 or 4,5";
-    const aiVisionCaptchaCharsetPlaceholder = isZh ? "允许字符，如：A-Z0-9" : "Allowed chars, e.g. A-Z0-9";
-    const aiCalcSendModeLabel = isZh ? "\u8BA1\u7B97\u540E\u53D1\u6587\u672C" : "Math -> Send Text";
-    const aiCalcClickModeLabel = isZh ? "\u8BA1\u7B97\u540E\u70B9\u6309\u94AE" : "Math -> Click Button";
-    const aiPoetryClickModeLabel = isZh ? "\u586B\u8BD7\u540E\u70B9\u6309\u94AE" : "Poetry Fill -> Click Button";
     const pasteTaskTitle = isZh ? "\u7C98\u8D34\u5BFC\u5165\u4EFB\u52A1" : "Paste Task";
     const copyTaskDialogTitle = isZh ? "\u590D\u5236\u4EFB\u52A1\u914D\u7F6E" : "Copy Task Config";
     const copyTaskDialogDesc = isZh ? "\u4EE5\u4E0B\u662F\u4EFB\u52A1\u914D\u7F6E\uFF0C\u53EF\u624B\u52A8\u590D\u5236\u6216\u70B9\u51FB\u4E00\u952E\u590D\u5236\u3002" : "Task config is ready. Copy manually or use one-click copy.";
@@ -186,19 +170,6 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
             .slice(0, 64);
     }, []);
 
-    const toActionTypeOption = useCallback((action: any): ActionTypeOption => {
-        const actionId = Number(action?.action);
-        if (actionId === 1) return "1";
-        if (actionId === 3) return "3";
-        if (actionId === 2) return "2";
-        if (actionId === 4 || actionId === 6) return "ai_vision";
-        if (actionId === 5 || actionId === 7) return "ai_logic";
-        if (actionId === 8) return "ai_poetry";
-        if (actionId === 9) return "assert_success";
-        if (actionId === 10) return "wait";
-        return "1";
-    }, []);
-
     const isActionValid = useCallback((action: TaskFormAction) => {
         const actionId = Number(action?.action);
         if (action.action === 10) return isValidWaitSeconds(action.seconds);
@@ -213,6 +184,16 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
         }
         return [4, 5, 6, 7, 8].includes(actionId);
     }, []);
+
+    const validateActions = (actions: TaskFormAction[]) => {
+        if (actions.length && actions.every(isActionValid)) return true;
+        const invalidWait = actions.some(action => action.action === 10 && !isValidWaitSeconds(action.seconds));
+        const waitError = isZh
+            ? `等待秒数必须为 ${WAIT_MIN}–${WAIT_MAX} 的整数`
+            : `Wait seconds must be an integer from ${WAIT_MIN} to ${WAIT_MAX}`;
+        addToast(invalidWait ? waitError : t("add_action_error"), "error");
+        return false;
+    };
 
     const loadData = useCallback(async () => {
         if (!active.current) return;
@@ -275,6 +256,44 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
     }, [accountName, loadData, router, shouldOpenCreate, setShowCreateDialog]);
 
     useEffect(() => {
+        if (loading || !schedulerStatus || !(schedulerStatus.sync_failures || schedulerStatus.pending_history)) return;
+        let stopped = false;
+        let controller: AbortController | undefined;
+        let timer: ReturnType<typeof setTimeout>;
+        const poll = async () => {
+            if (!document.hidden) {
+                const current = new AbortController();
+                controller = current;
+                const deadline = setTimeout(() => current.abort(), 10000);
+                try {
+                    const next = await getSchedulerStatus(accountName, current.signal);
+                    if (next.sync_failures !== schedulerStatus.sync_failures ||
+                        next.pending_history !== schedulerStatus.pending_history) {
+                        // A repaired config may have been omitted from the original task list.
+                        const refreshed = await listSignTasks(accountName, false, current.signal);
+                        if (!current.signal.aborted) {
+                            setTasks(refreshed);
+                            setSchedulerStatus(next);
+                            return;
+                        }
+                    }
+                } catch (err) {
+                    if (stopped || handleAccountSessionInvalid(err)) return;
+                } finally {
+                    clearTimeout(deadline);
+                }
+            }
+            if (!stopped) timer = setTimeout(poll, 5000);
+        };
+        timer = setTimeout(poll, 5000);
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+            controller?.abort();
+        };
+    }, [accountName, loading, schedulerStatus, handleAccountSessionInvalid]);
+
+    useEffect(() => {
         if (!token || !historyTaskName) return;
         let stopped = false;
         let inFlight = false;
@@ -328,11 +347,15 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
         };
     }, [token, historyTaskName, accountName, liveMonitorTaskName, formatErrorMessage]);
 
-    const monitorUnavailable = useTaskMonitor(accountName, liveMonitorTaskName, async () => {
+    const monitorUnavailable = useTaskMonitor(accountName, liveMonitorTaskName, async (historyPending) => {
         const taskName = liveMonitorTaskName;
         const baseline = runHistoryBaseline.current;
         setRunningTaskName(null);
         setLiveMonitorTaskName(null);
+        if (historyPending) {
+            await loadData();
+            return;
+        }
         try {
             const logs = await getSignTaskHistory(taskName!, accountName, 1, AbortSignal.timeout(10000));
             const latest = baseline?.account === accountName && baseline.task === taskName
@@ -409,6 +432,10 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
             } else if (result.code === "TASK_ALREADY_RUNNING") {
                 setLiveMonitorTaskName(taskName);
                 addToast(language === "zh" ? "该任务正在运行中，已在后台监控完成状态" : "Task is already running. Monitoring completion in background.", "info");
+            } else if (result.code === "TASK_HISTORY_PENDING") {
+                setRunningTaskName(null);
+                setLiveMonitorTaskName(null);
+                await loadData();
             } else {
                 addToast(result.error || t("task_run_failed"), "error");
                 setRunningTaskName(null);
@@ -615,11 +642,7 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
             return;
         }
 
-        if (newTask.actions.length === 0 || newTask.actions.some((action) => !isActionValid(action))) {
-            const invalidWait = newTask.actions.some(action => action.action === 10 && !isValidWaitSeconds(action.seconds));
-            addToast(invalidWait ? (isZh ? "等待秒数必须为 1–300 的整数" : "Wait seconds must be an integer from 1 to 300") : t("add_action_error"), "error");
-            return;
-        }
+        if (!validateActions(newTask.actions)) return;
 
         try {
             setLoading(true);
@@ -627,7 +650,7 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
                 sanitizeTaskName(newTask.chat_name) ||
                 sanitizeTaskName(newTask.chat_id_manual ? `chat_${newTask.chat_id_manual}` : "") ||
                 `task_${Date.now()}`;
-            const finalTaskName = sanitizeTaskName(newTask.name) || fallbackTaskName;
+            const finalTaskName = sanitizeTaskName(newTask.name ?? "") || fallbackTaskName;
 
             const request: CreateSignTaskRequest = {
                 name: finalTaskName,
@@ -654,20 +677,6 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
         } finally {
             setLoading(false);
         }
-    };
-
-    const handleAddAction = () => {
-        setNewTask({
-            ...newTask,
-            actions: [...newTask.actions, defaultTaskAction()],
-        });
-    };
-
-    const handleRemoveAction = (index: number) => {
-        setNewTask({
-            ...newTask,
-            actions: newTask.actions.filter((_, i) => i !== index),
-        });
     };
 
     const handleEditTask = (task: SignTask) => {
@@ -697,11 +706,7 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
             addToast(t("select_chat_error"), "error");
             return;
         }
-        if (editTask.actions.length === 0 || editTask.actions.some((action) => !isActionValid(action))) {
-            const invalidWait = editTask.actions.some(action => action.action === 10 && !isValidWaitSeconds(action.seconds));
-            addToast(invalidWait ? (isZh ? "等待秒数必须为 1–300 的整数" : "Wait seconds must be an integer from 1 to 300") : t("add_action_error"), "error");
-            return;
-        }
+        if (!validateActions(editTask.actions)) return;
 
         try {
             setLoading(true);
@@ -734,40 +739,6 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
             setLoading(false);
         }
     };
-
-    const handleEditAddAction = () => {
-        setEditTask({
-            ...editTask,
-            actions: [...editTask.actions, defaultTaskAction()],
-        });
-    };
-
-    const handleEditRemoveAction = (index: number) => {
-        if (editTask.actions.length <= 1) return;
-        setEditTask({
-            ...editTask,
-            actions: editTask.actions.filter((_, i) => i !== index),
-        });
-    };
-
-    const updateCurrentDialogAction = useCallback((index: number, updater: (action: TaskFormAction) => TaskFormAction) => {
-        if (showCreateDialog) {
-            setNewTask((prev) => {
-                if (index < 0 || index >= prev.actions.length) return prev;
-                const nextActions = [...prev.actions];
-                nextActions[index] = updater(nextActions[index] || defaultTaskAction());
-                return { ...prev, actions: nextActions };
-            });
-            return;
-        }
-
-        setEditTask((prev) => {
-            if (index < 0 || index >= prev.actions.length) return prev;
-            const nextActions = [...prev.actions];
-            nextActions[index] = updater(nextActions[index] || defaultTaskAction());
-            return { ...prev, actions: nextActions };
-        });
-    }, [showCreateDialog]);
 
     const [today, setToday] = useState(() => new Date().toDateString());
     useEffect(() => {
@@ -897,6 +868,20 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
                                     {language === "zh" ? `${filteredTasks.length} / ${tasks.length}` : `${filteredTasks.length} / ${tasks.length}`}
                                 </div>
                             </div>
+                            {Boolean(schedulerStatus?.sync_failures) && (
+                                <p role="status" className="mt-2 text-sm text-amber-600 dark:text-amber-300">
+                                    {isZh
+                                        ? `有 ${schedulerStatus?.sync_failures} 个任务调度同步失败，系统将自动重试。`
+                                        : `Schedule sync failed for ${schedulerStatus?.sync_failures} task(s). The server will retry automatically.`}
+                                </p>
+                            )}
+                            {Boolean(schedulerStatus?.pending_history) && (
+                                <p role="status" className="mt-2 text-sm text-amber-600 dark:text-amber-300">
+                                    {isZh
+                                        ? `有 ${schedulerStatus?.pending_history} 个任务正在重试保存执行结果，期间不会重复签到。`
+                                        : `Retrying history writes for ${schedulerStatus?.pending_history} task(s). Sign-ins will not be repeated.`}
+                                </p>
+                            )}
                             {runningTaskName ? (
                                 <StatusBadge tone="success" className="mt-2 max-w-full px-3 py-1 text-[10px]">
                                     <span className="truncate">
@@ -1196,332 +1181,11 @@ function AccountTasks({ accountName, shouldOpenCreate, showCreateDialog, setShow
                         </div>
                     </div>
 
-                    <div className="space-y-4">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                            <h3 className="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-[var(--text-tertiary)]">
-                                <DotsThreeVertical weight="bold" />
-                                {t("action_sequence")}
-                            </h3>
-                            <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                onClick={showCreateDialog ? handleAddAction : handleEditAddAction}
-                            >
-                                + {t("add_action")}
-                            </Button>
-                        </div>
-
-                        <div className="flex flex-col gap-3">
-                            {(showCreateDialog ? newTask.actions : editTask.actions).map((action, index) => (
-                                <div key={index} className="task-action grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)_2.5rem] items-start gap-3 rounded-xl border border-[var(--border-secondary)] bg-[var(--bg-primary)] p-3 animate-scale-in">
-                                    <div className="flex h-10 w-6 shrink-0 items-center justify-center border-r border-[var(--border-secondary)] font-mono text-[10px] font-bold text-[var(--text-tertiary)]">
-                                        {index + 1}
-                                    </div>
-                                    <select
-                                        className={cn(selectClassName, "min-w-0")}
-                                        aria-label={isZh ? `动作 ${index + 1} 类型` : `Action ${index + 1} type`}
-                                        value={toActionTypeOption(action)}
-                                        onChange={(e) => {
-                                            const selectedType = e.target.value as ActionTypeOption;
-                                            updateCurrentDialogAction(index, (currentAction) => {
-                                                const currentActionId = Number(currentAction.action);
-                                                const currentText = "text" in currentAction ? currentAction.text : "";
-                                                const currentDice = "dice" in currentAction ? currentAction.dice : DICE_OPTIONS[0];
-                                                const currentKeywords = "keywords" in currentAction ? currentAction.keywords : [];
-                                                const currentRawInput = isSuccessAssertionAction(currentAction)
-                                                    ? currentAction.raw_input
-                                                    : currentKeywords.join(" # ");
-                                                if (selectedType === "wait") {
-                                                    return { action: 10, seconds: currentAction.action === 10 ? currentAction.seconds : 5 };
-                                                }
-                                                if (selectedType === "1") {
-                                                    return { action: 1, text: currentText };
-                                                }
-                                                if (selectedType === "3") {
-                                                    return { action: 3, text: currentText };
-                                                }
-                                                if (selectedType === "2") {
-                                                    return { action: 2, dice: currentDice };
-                                                }
-                                                if (selectedType === "ai_vision") {
-                                                    const nextActionId = currentActionId === 4 || currentActionId === 6 ? currentActionId : 6;
-                                                    if (nextActionId === 6) {
-                                                        return {
-                                                            action: 6,
-                                                            caption_pattern: currentActionId === 6 ? (currentAction as any).caption_pattern || "" : "",
-                                                            captcha_lengths: currentActionId === 6 ? (currentAction as any).captcha_lengths || [] : [],
-                                                            captcha_charset: currentActionId === 6 ? (currentAction as any).captcha_charset || "" : "",
-                                                            captcha_case: currentActionId === 6 ? (currentAction as any).captcha_case || "preserve" : "preserve",
-                                                            reply_to_message: currentActionId === 6 ? Boolean((currentAction as any).reply_to_message) : false,
-                                                        };
-                                                    }
-                                                    return { action: 4 };
-                                                }
-                                                if (selectedType === "ai_poetry") {
-                                                    return { action: 8 };
-                                                }
-                                                if (selectedType === "assert_success") {
-                                                    return {
-                                                        action: 9,
-                                                        keywords: currentKeywords,
-                                                        raw_input: currentRawInput,
-                                                    };
-                                                }
-                                                const nextActionId = currentActionId === 5 || currentActionId === 7 ? currentActionId : 5;
-                                                return { action: nextActionId as 5 | 7 };
-                                            });
-                                        }}
-                                    >
-                                        <option value="wait">{language === "zh" ? "等待" : "Wait"}</option>
-                                        <option value="1">{sendTextLabel}</option>
-                                        <option value="3">{clickTextButtonLabel}</option>
-                                        <option value="2">{sendDiceLabel}</option>
-                                        <option value="ai_vision">{aiVisionLabel}</option>
-                                        <option value="ai_logic">{aiCalcLabel}</option>
-                                        <option value="ai_poetry">{aiPoetryLabel}</option>
-                                        <option value="assert_success">{assertSuccessLabel}</option>
-                                    </select>
-
-                                    <div className="task-action-fields col-span-3 min-w-0 sm:col-span-2 sm:col-start-2">
-                                        {action.action === 10 ? (
-                                            <label className="flex items-center gap-2">
-                                                <Input
-                                                    type="number"
-                                                    min={1}
-                                                    max={300}
-                                                    step={1}
-                                                    aria-label={language === "zh" ? "等待秒数" : "Wait seconds"}
-                                                    aria-invalid={!isValidWaitSeconds(action.seconds)}
-                                                    className="h-10"
-                                                    value={Number.isNaN(action.seconds) ? "" : action.seconds}
-                                                    onChange={(e) => updateCurrentDialogAction(index, () => ({ action: 10, seconds: e.target.valueAsNumber }))}
-                                                />
-                                                <span className="shrink-0 text-xs text-[var(--text-secondary)]">{language === "zh" ? "秒（1–300）" : "seconds (1–300)"}</span>
-                                            </label>
-                                        ) : null}
-                                        {action.action === 1 || action.action === 3 ? (
-                                            <Input
-                                                placeholder={action.action === 1 ? sendTextPlaceholder : clickButtonPlaceholder}
-                                                className="h-10"
-                                                value={action.text || ""}
-                                                onChange={(e) => {
-                                                    updateCurrentDialogAction(index, (currentAction) => ({
-                                                        ...currentAction,
-                                                        text: e.target.value,
-                                                    }));
-                                                }}
-                                            />
-                                        ) : null}
-
-                                        {action.action === 2 ? (
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                {DICE_OPTIONS.map((d) => (
-                                                    <Button
-                                                        key={d}
-                                                        type="button"
-                                                        variant="secondary"
-                                                        className={cn(
-                                                            "h-10 w-10 shrink-0 rounded-xl px-0 text-lg",
-                                                            ((action as any).dice === d)
-                                                                ? "border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent)] hover:bg-[var(--accent-muted)]"
-                                                                : ""
-                                                        )}
-                                                        onClick={() => {
-                                                            updateCurrentDialogAction(index, (currentAction) => ({
-                                                                ...currentAction,
-                                                                dice: d,
-                                                            }));
-                                                        }}
-                                                    >
-                                                        {d}
-                                                    </Button>
-                                                ))}
-                                            </div>
-                                        ) : null}
-
-                                        {action.action === 4 || action.action === 6 ? (
-                                            <div className="flex min-h-10 items-center gap-2 rounded-xl border border-[var(--border-secondary)] bg-[var(--bg-tertiary)] px-3">
-                                                <Robot weight="fill" size={16} className="text-[#8183ff]" />
-                                                <select
-                                                    className={cn(selectClassName, "h-10 min-w-0 flex-1 py-0 text-xs")}
-                                                    value={action.action === 4 ? "click" : "send"}
-                                                    onChange={(e) => {
-                                                        const nextActionId = e.target.value === "click" ? 4 : 6;
-                                                        updateCurrentDialogAction(index, (currentAction) => {
-                                                            if (nextActionId === 6) {
-                                                                return {
-                                                                    action: 6,
-                                                                    caption_pattern: currentAction.action === 6 ? currentAction.caption_pattern || "" : "",
-                                                                    captcha_lengths: currentAction.action === 6 ? currentAction.captcha_lengths || [] : [],
-                                                                    captcha_charset: currentAction.action === 6 ? currentAction.captcha_charset || "" : "",
-                                                                    captcha_case: currentAction.action === 6 ? currentAction.captcha_case || "preserve" : "preserve",
-                                                                    reply_to_message: currentAction.action === 6 ? Boolean(currentAction.reply_to_message) : false,
-                                                                };
-                                                            }
-                                                            return { action: 4 };
-                                                        });
-                                                    }}
-                                                >
-                                                    <option value="send">{aiVisionSendModeLabel}</option>
-                                                    <option value="click">{aiVisionClickModeLabel}</option>
-                                                </select>
-                                            </div>
-                                        ) : null}
-
-                                        {action.action === 6 ? (
-                                            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_120px]">
-                                                <Input
-                                                    className="h-9 text-xs"
-                                                    placeholder={aiVisionCaptionPatternPlaceholder}
-                                                    value={action.caption_pattern || ""}
-                                                    onChange={(e) => {
-                                                        updateCurrentDialogAction(index, (currentAction) => ({
-                                                            action: 6,
-                                                            caption_pattern: e.target.value,
-                                                            captcha_lengths: currentAction.action === 6 ? currentAction.captcha_lengths || [] : [],
-                                                            captcha_charset: currentAction.action === 6 ? currentAction.captcha_charset || "" : "",
-                                                            captcha_case: currentAction.action === 6 ? currentAction.captcha_case || "preserve" : "preserve",
-                                                            reply_to_message: currentAction.action === 6 ? Boolean(currentAction.reply_to_message) : false,
-                                                        }));
-                                                    }}
-                                                />
-                                                <Input
-                                                    className="h-9 text-xs"
-                                                    inputMode="numeric"
-                                                    placeholder={aiVisionCaptchaLengthsPlaceholder}
-                                                    value={(action.captcha_lengths || []).join(",")}
-                                                    onChange={(e) => {
-                                                        const lengths = e.target.value
-                                                            .split(/[,#\s]+/)
-                                                            .map((item) => parseInt(item, 10))
-                                                            .filter((item) => Number.isInteger(item) && item > 0);
-                                                        updateCurrentDialogAction(index, (currentAction) => ({
-                                                            action: 6,
-                                                            caption_pattern: currentAction.action === 6 ? currentAction.caption_pattern || "" : "",
-                                                            captcha_lengths: lengths,
-                                                            captcha_charset: currentAction.action === 6 ? currentAction.captcha_charset || "" : "",
-                                                            captcha_case: currentAction.action === 6 ? currentAction.captcha_case || "preserve" : "preserve",
-                                                            reply_to_message: currentAction.action === 6 ? Boolean(currentAction.reply_to_message) : false,
-                                                        }));
-                                                    }}
-                                                />
-                                                <Input
-                                                    className="h-9 text-xs"
-                                                    placeholder={aiVisionCaptchaCharsetPlaceholder}
-                                                    value={action.captcha_charset || ""}
-                                                    onChange={(e) => {
-                                                        updateCurrentDialogAction(index, (currentAction) => ({
-                                                            action: 6,
-                                                            caption_pattern: currentAction.action === 6 ? currentAction.caption_pattern || "" : "",
-                                                            captcha_lengths: currentAction.action === 6 ? currentAction.captcha_lengths || [] : [],
-                                                            captcha_charset: e.target.value,
-                                                            captcha_case: currentAction.action === 6 ? currentAction.captcha_case || "preserve" : "preserve",
-                                                            reply_to_message: currentAction.action === 6 ? Boolean(currentAction.reply_to_message) : false,
-                                                        }));
-                                                    }}
-                                                />
-                                                <select
-                                                    className={cn(selectClassName, "h-9 py-0 text-xs")}
-                                                    value={action.captcha_case || "preserve"}
-                                                    onChange={(e) => {
-                                                        const captchaCase = e.target.value as "preserve" | "upper" | "lower";
-                                                        updateCurrentDialogAction(index, (currentAction) => ({
-                                                            action: 6,
-                                                            caption_pattern: currentAction.action === 6 ? currentAction.caption_pattern || "" : "",
-                                                            captcha_lengths: currentAction.action === 6 ? currentAction.captcha_lengths || [] : [],
-                                                            captcha_charset: currentAction.action === 6 ? currentAction.captcha_charset || "" : "",
-                                                            captcha_case: captchaCase,
-                                                            reply_to_message: currentAction.action === 6 ? Boolean(currentAction.reply_to_message) : false,
-                                                        }));
-                                                    }}
-                                                >
-                                                    <option value="preserve">{isZh ? "保持大小写" : "Preserve case"}</option>
-                                                    <option value="upper">{isZh ? "转大写" : "Uppercase"}</option>
-                                                    <option value="lower">{isZh ? "转小写" : "Lowercase"}</option>
-                                                </select>
-                                                <label className="flex h-9 items-center gap-2 rounded-xl border border-[var(--border-secondary)] bg-[var(--bg-secondary)] px-3 text-xs text-[var(--text-secondary)] sm:col-span-2">
-                                                    <input
-                                                        type="checkbox"
-                                                        className="h-4 w-4 accent-primary"
-                                                        checked={Boolean(action.reply_to_message)}
-                                                        onChange={(e) => {
-                                                            updateCurrentDialogAction(index, (currentAction) => ({
-                                                                action: 6,
-                                                                caption_pattern: currentAction.action === 6 ? currentAction.caption_pattern || "" : "",
-                                                                captcha_lengths: currentAction.action === 6 ? currentAction.captcha_lengths || [] : [],
-                                                                captcha_charset: currentAction.action === 6 ? currentAction.captcha_charset || "" : "",
-                                                                captcha_case: currentAction.action === 6 ? currentAction.captcha_case || "preserve" : "preserve",
-                                                                reply_to_message: e.target.checked,
-                                                            }));
-                                                        }}
-                                                    />
-                                                    {isZh ? "回复到验证码图片消息" : "Reply to captcha image"}
-                                                </label>
-                                            </div>
-                                        ) : null}
-
-                                        {action.action === 5 || action.action === 7 ? (
-                                            <div className="flex min-h-10 items-center gap-2 rounded-xl border border-[var(--border-secondary)] bg-[var(--bg-tertiary)] px-3">
-                                                <MathOperations weight="fill" size={16} className="text-amber-400" />
-                                                <select
-                                                    className={cn(selectClassName, "h-10 min-w-0 flex-1 py-0 text-xs")}
-                                                    value={action.action === 7 ? "click" : "send"}
-                                                    onChange={(e) => {
-                                                        const nextActionId = e.target.value === "click" ? 7 : 5;
-                                                        updateCurrentDialogAction(index, (currentAction) => ({
-                                                            ...currentAction,
-                                                            action: nextActionId,
-                                                        }));
-                                                    }}
-                                                >
-                                                    <option value="send">{aiCalcSendModeLabel}</option>
-                                                    <option value="click">{aiCalcClickModeLabel}</option>
-                                                </select>
-                                            </div>
-                                        ) : null}
-
-                                        {action.action === 8 ? (
-                                            <div className="flex min-h-10 items-center gap-2 rounded-xl border border-[var(--border-secondary)] bg-[var(--bg-tertiary)] px-3">
-                                                <Robot weight="fill" size={16} className="text-fuchsia-300" />
-                                                <div className="min-w-0 py-2 text-xs font-medium text-[var(--text-secondary)]">{aiPoetryClickModeLabel}</div>
-                                            </div>
-                                        ) : null}
-
-                                        {action.action === 9 ? (
-                                            <div className="grid grid-cols-1 gap-2">
-                                                <Input
-                                                    placeholder={assertSuccessPlaceholder}
-                                                    className="h-10"
-                                                    value={action.raw_input}
-                                                    onChange={(e) => {
-                                                        const rawInput = e.target.value;
-                                                        updateCurrentDialogAction(index, (currentAction) => ({
-                                                            ...(isSuccessAssertionAction(currentAction) ? currentAction : { action: 9, keywords: [], raw_input: "" }),
-                                                            action: 9,
-                                                            raw_input: rawInput,
-                                                            keywords: toSuccessKeywords(rawInput),
-                                                        }));
-                                                    }}
-                                                />
-                                            </div>
-                                        ) : null}
-                                    </div>
-
-                                    <IconButton
-                                        type="button"
-                                        onClick={() => (showCreateDialog ? handleRemoveAction(index) : handleEditRemoveAction(index))}
-                                        activeTone="danger"
-                                        className="col-start-3 row-start-1 shrink-0 !h-10 !w-10 bg-[var(--danger-muted)]"
-                                        aria-label={t("delete")}
-                                        title={t("delete")}
-                                    >
-                                        <Trash weight="bold" size={16} />
-                                    </IconButton>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
+                    <TaskActionEditor
+                        actions={showCreateDialog ? newTask.actions : editTask.actions}
+                        editing={!showCreateDialog}
+                        setForm={showCreateDialog ? setNewTask : setEditTask}
+                    />
                 <TaskAdvancedSettings value={showCreateDialog ? newTask : editTask} isZh={isZh}
                         onChange={patch => showCreateDialog ? setNewTask(prev => ({ ...prev, ...patch })) : setEditTask(prev => ({ ...prev, ...patch }))} />
                 </div>

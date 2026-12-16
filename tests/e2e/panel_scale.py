@@ -8,6 +8,7 @@ on backup, invalid schedules, stale timers, malformed cached rows and partial cl
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import json
 import os
@@ -34,6 +35,7 @@ if not (root / "backend/main.py").is_file():
     parser.error("source root must contain backend/main.py")
 sys.path.insert(0, str(root.resolve()))
 data = tempfile.TemporaryDirectory(prefix="panel-scale-")
+atexit.register(data.cleanup)
 os.environ.update(
     APP_DATA_DIR=data.name,
     APP_DATABASE_URL=f"sqlite:///{data.name}/test.db",

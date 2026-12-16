@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
-
 from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, Text
 
 from backend.core.database import Base
+from backend.utils.timezone import utcnow_naive
 
 
 class SignTaskRun(Base):
@@ -25,4 +24,15 @@ class SignTaskRun(Base):
     summary_json = Column(Text, nullable=True)  # 列表摘要，旧记录按需兼容
     flow_truncated = Column(Boolean, default=False, nullable=False)
     flow_line_count = Column(Integer, default=0, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow_naive, nullable=False)
+
+
+class SignTaskExecution(Base):
+    """One unfinalized run per account/task. Never stores session credentials."""
+
+    __tablename__ = "sign_task_executions"
+
+    account_name = Column(String(100), primary_key=True)
+    task_name = Column(String(100), primary_key=True)
+    run_id = Column(String(32), nullable=False)
+    started_at = Column(DateTime, default=utcnow_naive, nullable=False)

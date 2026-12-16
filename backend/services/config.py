@@ -19,6 +19,7 @@ from backend.services.sign_task_event_presets import (
     validate_writable_event_task_config,
 )
 from backend.utils.storage import is_writable_dir
+from backend.utils.timezone import utcnow_naive
 
 settings = get_settings()
 
@@ -47,8 +48,6 @@ class ConfigService:
 
     @staticmethod
     def _save_app_setting(key: str, value: Dict[str, Any]) -> bool:
-        from datetime import datetime
-
         from backend.core.database import get_session_local
         from backend.models.app_setting import AppSetting
 
@@ -58,7 +57,7 @@ class ConfigService:
             payload = json.dumps(value, ensure_ascii=False)
             if row:
                 row.value_json = payload
-                row.updated_at = datetime.utcnow()
+                row.updated_at = utcnow_naive()
             else:
                 db.add(AppSetting(key=key, value_json=payload))
             db.commit()

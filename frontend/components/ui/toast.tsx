@@ -93,7 +93,10 @@ interface ToastContainerProps {
 
 export function ToastContainer({ toasts, removeToast }: ToastContainerProps) {
     return (
-        <div className="fixed bottom-[max(12px,env(safe-area-inset-bottom))] left-3 right-3 z-[1000] flex flex-col gap-2.5 sm:bottom-6 sm:left-auto sm:right-6 sm:w-[400px] sm:max-w-[calc(100vw-48px)]">
+        <div
+            aria-live="polite"
+            className="fixed top-[max(12px,env(safe-area-inset-top))] left-3 right-16 z-[1000] flex flex-col gap-2.5 sm:top-auto sm:bottom-6 sm:left-auto sm:right-6 sm:w-[400px] sm:max-w-[calc(100vw-48px)]"
+        >
             {toasts.map((toast) => (
                 <Toast
                     key={toast.id}

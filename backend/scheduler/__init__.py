@@ -13,6 +13,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 
 scheduler: AsyncIOScheduler | None = None
+_sync_failures: set[tuple[str, str]] = set()
 
 
 def create_cron_trigger(cron_str: str) -> CronTrigger:
@@ -191,15 +192,14 @@ async def _execute_sign_task(account_name: str, task_name: str, *, expected_at: 
 
     logger = _get_scheduler_logger()
     try:
-        if expected_at is not None:
-            # A dispatched timer can outlive a pause, edit or deletion.
-            from backend.repositories.sign_task_config_repo import get_sign_task_config_repo
-
-            if not get_sign_task_config_repo().claim_scheduled_run(task_name, account_name, expected_at):
-                return
-        logger.info(f"Scheduler: 开始执行签到任务 {task_name} (账号: {account_name})")
-        sign_task_service = get_sign_task_service()
-        result = await sign_task_service.run_task_with_logs(account_name, task_name)
+        service = get_sign_task_service()
+        run_id = await service.reserve_run(
+            account_name, task_name, scheduled=True, expected_at=expected_at
+        )
+        if run_id is None:
+            return
+        logger.info("Scheduler: 开始执行签到任务 %s (账号: %s)", task_name, account_name)
+        result = await service.run_task_with_logs(account_name, task_name, run_id=run_id)
         if result.get("success"):
             logger.info(f"Scheduler: 任务 {task_name} 执行成功")
         else:
@@ -356,7 +356,8 @@ def get_scheduler_status(account_name: str | None = None) -> dict[str, object]:
     ]
 
     sign_task_service = get_sign_task_service()
-    sign_tasks = sign_task_service.list_task_configs(account_name)
+    invalid = set()
+    sign_tasks = sign_task_service.list_task_configs(account_name, invalid=invalid)
     if account_name:
         sign_jobs = [job for job in sign_jobs if job.args and job.args[0] == account_name]
 
@@ -384,7 +385,7 @@ def get_scheduler_status(account_name: str | None = None) -> dict[str, object]:
                 "account_name": st.get("account_name", ""),
                 "task_name": st.get("name", ""),
                 "enabled": bool(st.get("enabled", True)),
-                "execution_mode": st.get("execution_mode", "fixed"),
+                "execution_mode": st.get("execution_mode") or "fixed",
                 "schedule": (
                     f"{st.get('range_start')} - {st.get('range_end')}"
                     if st.get("execution_mode") == "range"
@@ -403,6 +404,8 @@ def get_scheduler_status(account_name: str | None = None) -> dict[str, object]:
     return {
         "timezone": settings.timezone,
         "running": scheduler is not None,
+        "sync_failures": sum(1 for account, _ in _sync_failures | invalid if not account_name or account == account_name),
+        "pending_history": sign_task_service.pending_history_count(account_name),
         "total_jobs": len(jobs),
         "sign_job_count": len(sign_jobs),
         "sign_tasks": sign_task_statuses,
@@ -492,16 +495,22 @@ def task_job_change(account: str, name: str):
         raise
 
 
-async def sync_jobs(schedule_range_catchup: bool = False) -> None:
+async def sync_jobs(schedule_range_catchup: bool = False, *, retry_failed: bool = False) -> None:
     """Rebuild the live schedule at startup. Panel writes reconcile one task."""
     if scheduler is None:
         return
     from backend.services.sign_tasks import get_sign_task_service
 
-    tasks = get_sign_task_service().startup_tasks()
+    failed = set()
+    tasks = get_sign_task_service().startup_tasks(invalid=failed)
+    for account, name in failed:
+        _get_scheduler_logger().error("Scheduler: 无法读取任务配置 %s/%s", account, name)
+        remove_sign_task_job(account, name)
     desired = set()
     for task in tasks:
         account, name = task["account_name"], task["name"]
+        if retry_failed and (account, name) not in _sync_failures:
+            continue
         try:
             with task_job_change(account, name):
                 planned = apply_task_job(task, catch_up=schedule_range_catchup)
@@ -512,13 +521,19 @@ async def sync_jobs(schedule_range_catchup: bool = False) -> None:
                 if planned:
                     desired.add(_range_execution_job_id(account, name))
         except Exception:
+            failed.add((account, name))
             # Cleanup below must not discard the jobs we just restored.
             desired.update((_cron_job_id(account, name), _range_execution_job_id(account, name)))
             _get_scheduler_logger().exception("Scheduler: 同步签到任务 %s/%s 失败", account, name)
-    for job in scheduler.get_jobs():
-        if job.id.startswith("sign-") and job.id not in desired:
-            scheduler.remove_job(job.id)
+    if not retry_failed:
+        for job in scheduler.get_jobs():
+            if job.id.startswith("sign-") and job.id not in desired:
+                scheduler.remove_job(job.id)
+    _sync_failures.clear()
+    _sync_failures.update(failed)
     _log_scheduler_sync_summary(tasks)
+    if failed:
+        raise ScheduleError(f"{len(failed)} 个任务调度同步失败")
 
 
 async def init_scheduler(sync_on_startup: bool = True) -> AsyncIOScheduler:
@@ -553,6 +568,7 @@ async def init_scheduler(sync_on_startup: bool = True) -> AsyncIOScheduler:
 
 def shutdown_scheduler() -> None:
     global scheduler
+    _sync_failures.clear()
     if scheduler:
         scheduler.shutdown(wait=False)
         scheduler = None

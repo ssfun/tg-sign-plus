@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -43,10 +43,6 @@ class SignTaskHistoryService:
     @classmethod
     def _now(cls) -> datetime:
         return datetime.now(cls._get_timezone())
-
-    @classmethod
-    def _now_isoformat(cls) -> str:
-        return cls._now().isoformat()
 
     def _normalize_flow_logs(
         self, flow_logs: Optional[List[str]]
@@ -256,6 +252,8 @@ class SignTaskHistoryService:
         flow_logs: Optional[List[str]] = None,
         flow_items: Optional[List[Dict[str, Any]]] = None,
         run_summary: Optional[Dict[str, Any]] = None,
+        run_id: str | None = None,
+        recorded_at: datetime | None = None,
     ) -> None:
         normalized_logs, flow_truncated, flow_line_count = self._normalize_flow_logs(flow_logs)
         normalized_items = self._normalize_flow_items(flow_items)
@@ -267,8 +265,11 @@ class SignTaskHistoryService:
                 error="" if success else message,
             )
 
+        # A retry or restart on a later day must not suppress that day's range schedule.
+        stamp = (recorded_at.replace(tzinfo=timezone.utc).astimezone(self._get_timezone())
+                 if recorded_at is not None else self._now())
         new_entry = {
-            "time": self._now_isoformat(),
+            "time": stamp.isoformat(),
             "success": success,
             "message": message,
             "account_name": account_name,
@@ -285,4 +286,6 @@ class SignTaskHistoryService:
             account_name,
             new_entry,
             max_entries=self._history_max_entries,
+            run_id=run_id,
+            created_at=recorded_at,
         )

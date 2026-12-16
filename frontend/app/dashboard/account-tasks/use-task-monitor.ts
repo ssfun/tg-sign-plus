@@ -3,7 +3,7 @@ import { getSignTaskStatus } from "../../../lib/api";
 
 // Completion monitoring only needs a small authenticated status request. Serial
 // polling recovers after disconnects and avoids a second WebSocket token lifecycle.
-export function useTaskMonitor(accountName: string, taskName: string | null, onDone: () => Promise<void>) {
+export function useTaskMonitor(accountName: string, taskName: string | null, onDone: (historyPending: boolean) => Promise<void>) {
     const [failure, setFailure] = useState<{ account: string; task: string } | null>(null);
     const onDoneRef = useRef(onDone);
     useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
@@ -22,7 +22,7 @@ export function useTaskMonitor(accountName: string, taskName: string | null, onD
                 if (stopped) return;
                 setFailure(null);
                 if (!result.running) {
-                    await onDoneRef.current();
+                    await onDoneRef.current(Boolean(result.history_pending));
                     return;
                 }
             } catch {

@@ -352,8 +352,7 @@ def save_global_settings(
             "sign_interval": request.sign_interval,
             "log_retention_days": request.log_retention_days,
         }
-        fields_set = getattr(request, "model_fields_set", getattr(request, "__fields_set__", set()))
-        if "data_dir" in fields_set:
+        if "data_dir" in request.model_fields_set:
             settings["data_dir"] = request.data_dir
 
         get_config_service().save_global_settings(settings)

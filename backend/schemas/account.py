@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AccountBase(BaseModel):
@@ -12,7 +12,7 @@ class AccountBase(BaseModel):
     api_hash: str = Field(..., max_length=100)
     proxy: Optional[str] = Field(None, max_length=500)  # JSON string
 
-    @validator("account_name")
+    @field_validator("account_name")
     def validate_account_name(cls, v):
         from backend.core.validators import validate_account_name
         return validate_account_name(v)
@@ -41,5 +41,4 @@ class AccountOut(AccountBase):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)

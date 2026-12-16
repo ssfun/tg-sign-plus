@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -12,7 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from backend.models.sign_task_config import SignTaskConfig
-from backend.models.sign_task_run import SignTaskRun
+from backend.models.sign_task_run import SignTaskExecution, SignTaskRun
 from backend.services.sign_task_run_summary import compact_run_entry
 
 Schedule = Callable[[dict], datetime | None]
@@ -130,13 +131,24 @@ class DatabaseSignTaskConfigRepo:
         with self._session_factory() as db:
             return sorted(name for (name,) in db.query(SignTaskConfig.task_name).distinct())
 
-    def list_configs(self, account_name: str | None = None) -> list[dict]:
+    def list_configs(
+        self, account_name: str | None = None, *, invalid: set[tuple[str, str]] | None = None
+    ) -> list[dict]:
+        """Only callers that collect invalid keys may read a partial list."""
         with self._session_factory() as db:
             query = db.query(SignTaskConfig)
             if account_name:
                 query = query.filter_by(account_name=account_name)
             rows = query.order_by(SignTaskConfig.account_name, SignTaskConfig.task_name)
-            return [self._row_to_dict(row) for row in rows]
+            tasks = []
+            for row in rows:
+                try:
+                    tasks.append(self._row_to_dict(row))
+                except (ValueError, RecursionError):
+                    if invalid is None:
+                        raise
+                    invalid.add((row.account_name, row.task_name))
+            return tasks
 
     def get_config(self, task_name: str, account_name: str | None = None) -> dict | None:
         with self._session_factory() as db:
@@ -226,19 +238,28 @@ class DatabaseSignTaskConfigRepo:
                 query = query.filter(SignTaskConfig.next_scheduled_at.isnot(None))
             query.update({"next_scheduled_at": next_scheduled_at}, synchronize_session=False)
 
-    def claim_scheduled_run(self, task_name: str, account_name: str, expected_at: datetime) -> bool:
-        with self._session_factory.begin() as db:
-            count = (
-                db.query(SignTaskConfig)
-                .filter_by(
-                    account_name=account_name,
-                    task_name=task_name,
-                    enabled=True,
-                    next_scheduled_at=expected_at.astimezone(timezone.utc).replace(tzinfo=None),
-                )
-                .update({"next_scheduled_at": None}, synchronize_session=False)
-            )
-            return count == 1
+    def claim_run(
+        self, task_name: str, account_name: str, *, scheduled: bool = False,
+        expected_at: datetime | None = None,
+    ) -> str | None:
+        """Reserve a run and consume its one-shot timer in the same transaction."""
+        with self._write() as db:
+            row = _task(db, task_name, account_name, lock=True)
+            if row is None:
+                if scheduled:
+                    return None
+                raise ValueError(f"任务 {task_name} 不存在")
+            if scheduled and not row.enabled:
+                return None
+            if db.get(SignTaskExecution, (account_name, task_name)) is not None:
+                return None
+            if expected_at is not None:
+                if row.next_scheduled_at != expected_at.astimezone(timezone.utc).replace(tzinfo=None):
+                    return None
+                row.next_scheduled_at = None
+            run_id = uuid.uuid4().hex
+            db.add(SignTaskExecution(account_name=account_name, task_name=task_name, run_id=run_id))
+            return run_id
 
     def set_enabled(
         self, task_name: str, account_name: str, enabled: bool, *, schedule: Schedule | None = None
@@ -254,7 +275,15 @@ class DatabaseSignTaskConfigRepo:
 
     @staticmethod
     def _row_to_dict(row) -> Dict[str, Any]:
-        config = json.loads(row.config_json) if row.config_json else {}
+        config = json.loads(row.config_json)
+        if not isinstance(config, dict):
+            raise ValueError("任务配置必须是 JSON 对象")
+        chats = config.get("chats", [])
+        if not isinstance(chats, list) or not all(isinstance(chat, dict) for chat in chats):
+            raise ValueError("任务会话配置必须是对象列表")
+        if any(config.get(key) is not None and not isinstance(config[key], str)
+               for key in ("execution_mode", "range_start", "range_end")):
+            raise ValueError("任务调度字段类型错误")
         return {
             "name": row.task_name,
             "account_name": row.account_name,
@@ -263,7 +292,7 @@ class DatabaseSignTaskConfigRepo:
             "sign_interval": config.get("sign_interval", 1),
             "retry_count": config.get("retry_count", 0),
             "engine": "event",
-            "chats": config.get("chats", []),
+            "chats": chats,
             "enabled": row.enabled,
             "last_run": compact_run_entry(config["last_run"])
             if isinstance(config.get("last_run"), dict)

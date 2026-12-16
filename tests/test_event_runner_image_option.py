@@ -54,7 +54,7 @@ class FakeTools:
 
 
 def make_runner(logs: list[dict]) -> SignEventRunner:
-    chat = SignChatV3.parse_obj(
+    chat = SignChatV3.model_validate(
         {
             "chat_id": 1429576125,
             "actions": [

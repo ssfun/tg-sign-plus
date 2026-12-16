@@ -86,7 +86,7 @@ async def run_lifecycle_acceptance(app, headers, cookies):
                 set_account_profile("alpha", proxy=account_proxy)
                 with (
                     patch.dict(os.environ, {"TG_PROXY": env_proxy}),
-                    patch("pyrogram.Client", Transport),
+                    patch("tg_signer.telegram_client.TelegramClient", Transport),
                 ):
                     response = await http.post(
                         "/api/accounts/status/check", json={"account_names": ["alpha"]}
@@ -103,7 +103,7 @@ async def run_lifecycle_acceptance(app, headers, cookies):
 
         with (
             patch.dict(os.environ, {"TG_LOGIN_TIMEOUT": "1"}),
-            patch("pyrogram.Client", DeadlineTransport),
+            patch("tg_signer.telegram_client.TelegramClient", DeadlineTransport),
         ):
             start = time.monotonic()
             response = await http.post(
@@ -123,7 +123,7 @@ async def run_lifecycle_acceptance(app, headers, cookies):
             "elapsed_ms": round(elapsed * 1000, 2),
         }
 
-        with patch("pyrogram.Client", CancelTransport):
+        with patch("tg_signer.telegram_client.TelegramClient", CancelTransport):
             request = asyncio.create_task(
                 http.post(
                     "/api/accounts/login/start",

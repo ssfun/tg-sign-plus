@@ -16,7 +16,7 @@ CLICK = {"action": 3, "text": "签到"}
 
 
 def make_runner(actions, **options):
-    chat = SignChatV3.parse_obj({"chat_id": 123, "actions": actions, "event_history_limit": 0, **options})
+    chat = SignChatV3.model_validate({"chat_id": 123, "actions": actions, "event_history_limit": 0, **options})
     events = []
     started = asyncio.Event()
 
@@ -40,23 +40,23 @@ def make_runner(actions, **options):
 def test_wait_validation_matches_api_and_worker(seconds):
     for model in (ChatConfig, SignChatV3):
         with pytest.raises(ValidationError):
-            model.parse_obj({"chat_id": 123, "actions": [{"action": 10, "seconds": seconds}]})
+            model.model_validate({"chat_id": 123, "actions": [{"action": 10, "seconds": seconds}]})
 
 
 @pytest.mark.parametrize("seconds", [1, 5, 300])
 def test_wait_roundtrip(seconds):
     payload = {"chat_id": 123, "actions": [SEND, {"action": 10, "seconds": seconds}, SEND]}
-    api = ChatConfig.parse_obj(payload)
-    worker = SignChatV3.parse_raw(api.json())
-    assert worker.dict()["actions"] == payload["actions"]
+    api = ChatConfig.model_validate(payload)
+    worker = SignChatV3.model_validate_json(api.model_dump_json())
+    assert worker.model_dump()["actions"] == payload["actions"]
     assert isinstance(worker.actions[1], WaitAction)
 
 
 def test_spec_preserves_waits_on_both_sides_of_response_action():
     actions = [WAIT, SEND, WAIT, CLICK, WAIT, SEND, WAIT]
-    spec = build_event_spec(SignChatV3.parse_obj({"chat_id": 123, "actions": actions}))
-    assert [a.dict() for a in spec.send_actions] == actions[:3]
-    assert [a.dict() for a in spec.response_actions] == actions[3:]
+    spec = build_event_spec(SignChatV3.model_validate({"chat_id": 123, "actions": actions}))
+    assert [a.model_dump() for a in spec.send_actions] == actions[:3]
+    assert [a.model_dump() for a in spec.response_actions] == actions[3:]
 
 
 @pytest.mark.asyncio

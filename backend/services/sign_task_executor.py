@@ -5,7 +5,6 @@ import logging
 import os
 import time
 import traceback
-import uuid
 from typing import Any, Dict, List
 
 from backend.core.config import get_settings
@@ -225,7 +224,13 @@ class SignTaskExecutor:
         total_attempts: int,
     ) -> None:
         run_task = asyncio.create_task(signer.run_once(num_of_dialogs=0))
-        done, _pending = await asyncio.wait({run_task}, timeout=timeout_seconds)
+        try:
+            done, _pending = await asyncio.wait({run_task}, timeout=timeout_seconds)
+        except asyncio.CancelledError:
+            # asyncio.wait does not propagate cancellation to the signer.
+            run_task.cancel()
+            await asyncio.gather(run_task, return_exceptions=True)
+            raise
         if run_task in done:
             await run_task
             return
@@ -447,7 +452,7 @@ class SignTaskExecutor:
     def task_already_running_result() -> Dict[str, Any]:
         return build_task_already_running_result()
 
-    async def run_task_with_logs(self, account_name: str, task_name: str) -> Dict[str, Any]:
+    async def run_task_with_logs(self, account_name: str, task_name: str, *, task_run_id: str) -> Dict[str, Any]:
         task_key = (account_name, task_name)
         if self._active_tasks.get(task_key, False):
             return self.task_already_running_result()
@@ -455,7 +460,6 @@ class SignTaskExecutor:
         account_lock = get_account_lock(account_name)
         self._active_tasks[task_key] = True
         self._active_logs[task_key] = []
-        task_run_id = uuid.uuid4().hex
         active_log_offset_ref = {"value": 0}
         self._active_log_offsets[task_key] = active_log_offset_ref
         flow_items: List[Dict[str, Any]] = []
@@ -572,7 +576,7 @@ class SignTaskExecutor:
             from backend.services.config import get_config_service
 
             config_service = get_config_service()
-            tg_config = config_service.get_telegram_config()
+            tg_config = await asyncio.to_thread(config_service.get_telegram_config)
             api_id = os.getenv("TG_API_ID") or tg_config.get("api_id")
             api_hash = os.getenv("TG_API_HASH") or tg_config.get("api_hash")
 
@@ -588,16 +592,18 @@ class SignTaskExecutor:
                 raise ValueError("未配置 Telegram API ID 或 API Hash")
 
             session_dir = settings.resolve_session_dir()
-            session_string = get_account_session_string(account_name)
+            session_string = await asyncio.to_thread(get_account_session_string, account_name)
             if not session_string:
                 raise ValueError(f"账号 {account_name} 的 session_string 不存在")
 
             proxy_dict = None
-            proxy_value = get_account_proxy(account_name)
+            proxy_value = await asyncio.to_thread(get_account_proxy, account_name)
             if proxy_value:
                 proxy_dict = build_proxy_dict(proxy_value)
 
-            task_cfg = self._get_task(task_name, account_name=account_name)
+            task_cfg = await asyncio.to_thread(self._get_task, task_name, account_name=account_name)
+            if task_cfg is None:
+                raise ValueError("任务已删除")
             disable_sign_task_updates = (
                 (os.getenv("TG_SIGN_TASK_DISABLE_UPDATES") or "").strip().lower()
                 in {"1", "true", "yes", "on"}
@@ -840,6 +846,11 @@ class SignTaskExecutor:
                 },
             )
             await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            if not success:
+                error_msg = "任务已取消，执行结果未知"
+                flow_logger.append(error_msg, level="warning", stage="result", event="task_cancelled")
+            raise
         except Exception as e:
             error_detail = str(e) or type(e).__name__
             error_msg = f"任务执行出错: {error_detail}"
@@ -964,7 +975,7 @@ class SignTaskExecutor:
                 error=error_msg,
             )
             try:
-                self._save_run_info(
+                persist = asyncio.create_task(self._save_run_info(
                     task_name,
                     success,
                     msg,
@@ -972,10 +983,18 @@ class SignTaskExecutor:
                     flow_logs=final_logs,
                     flow_items=flow_items,
                     run_summary=run_summary,
-                )
+                    run_id=task_run_id,
+                ))
+                try:
+                    await asyncio.shield(persist)
+                except asyncio.CancelledError:
+                    cleanup_deferred_cancelled = True
+                    await persist
             except Exception as save_exc:
+                success = False
+                error_msg = "运行记录保存失败，服务重启后将恢复执行标记"
                 flow_logger.append(
-                    f"运行记录保存失败: {save_exc}",
+                    error_msg,
                     level="warning",
                     stage="result",
                     event="task_run_info_save_failed",
@@ -987,7 +1006,7 @@ class SignTaskExecutor:
                     },
                 )
                 logging.getLogger("backend").warning(
-                    "保存签到任务运行记录失败: %s", save_exc, exc_info=True
+                    "保存签到任务运行记录失败 run_id=%s error=%s", task_run_id, type(save_exc).__name__
                 )
                 final_logs = list(self._active_logs.get(task_key, []))
                 output_str = "\n".join(final_logs)

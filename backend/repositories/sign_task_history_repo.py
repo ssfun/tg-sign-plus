@@ -13,7 +13,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import defer
 
 from backend.core.config import get_settings
-from backend.models.sign_task_run import SignTaskRun as Run
+from backend.models.sign_task_run import SignTaskExecution, SignTaskRun as Run
 from backend.repositories.sign_task_config_repo import clear_cached_runs, set_cached_run
 from backend.services.sign_task_run_summary import compact_run_entry
 
@@ -44,14 +44,28 @@ class DatabaseSignTaskHistoryRepo:
             rows = q.all()
             return [self._row_to_dict(r) for r in rows]
 
+    def unfinished_runs(self):
+        with self._session_factory() as db:
+            return db.query(SignTaskExecution).all()
+
     def save_entry(
         self,
         task_name: str,
         account_name: str,
         entry: Dict[str, Any],
         max_entries: int = 100,
+        *,
+        run_id: str | None = None,
+        created_at: datetime | None = None,
     ) -> None:
         with self._session_factory.begin() as db:
+            if run_id is not None:
+                # A late result must never clear a newer run's reservation.
+                execution = db.query(SignTaskExecution).filter_by(
+                    account_name=account_name, task_name=task_name, run_id=run_id
+                )
+                if not execution.delete(synchronize_session=False):
+                    return
             flow_logs = entry.get("flow_logs", [])
             flow_items = entry.get("flow_items", [])
             if isinstance(flow_items, list):
@@ -72,6 +86,8 @@ class DatabaseSignTaskHistoryRepo:
                 flow_truncated=entry.get("flow_truncated", False),
                 flow_line_count=entry.get("flow_line_count", 0),
             )
+            if created_at is not None:
+                row.created_at = created_at
             db.add(row)
             db.flush()
             # The history is authoritative. A failed cache UPDATE must not

@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { SignTask, SchedulerStatus } from "../../../lib/api";
+import type { SignTask, SchedulerSignTaskStatus } from "../../../lib/api";
 import { ChatCircleText, Clock, Hourglass, Spinner, Play, ListDashes, DotsThreeVertical, PencilSimple, Copy, Trash } from "@phosphor-icons/react";
 import { StatusBadge } from "../../../components/ui/status-badge";
 import { IconButton } from "../../../components/ui/icon-button";
@@ -12,7 +12,7 @@ export const TaskItem = memo(({ task, loading, isRunning, schedulerItem, schedul
     task: SignTask;
     loading: boolean;
     isRunning: boolean;
-    schedulerItem?: SchedulerStatus["sign_tasks"][number];
+    schedulerItem?: SchedulerSignTaskStatus;
     schedulerTimezone?: string;
     onEdit: (task: SignTask) => void;
     onRun: (name: string) => void;

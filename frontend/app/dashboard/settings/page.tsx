@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ensureAccessToken, logout, setToken } from "../../../lib/auth";
+import { PASSWORD_MAX_LENGTH } from "../../../lib/api/generated";
 import {
     changePassword,
     changeUsername,
@@ -210,6 +211,12 @@ export default function SettingsPage() {
     const handleChangePassword = async () => {
         if (!passwordForm.oldPassword || !passwordForm.newPassword) {
             addToast(t("form_incomplete"), "error");
+            return;
+        }
+        if (Array.from(passwordForm.newPassword).length > PASSWORD_MAX_LENGTH) {
+            addToast(language === "zh"
+                ? `密码长度最多 ${PASSWORD_MAX_LENGTH} 位`
+                : `Passwords can contain at most ${PASSWORD_MAX_LENGTH} characters.`, "error");
             return;
         }
         if (passwordForm.newPassword !== passwordForm.confirmPassword) {

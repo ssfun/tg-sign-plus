@@ -5,17 +5,13 @@ import logging
 import os
 import pathlib
 from collections import defaultdict
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from typing import Union
 from urllib import parse
 
-from pyrogram import Client as BaseClient
 from pyrogram.session import Session
 
-try:
-    from pyrogram.storage import MemoryStorage
-except ImportError:
-    MemoryStorage = None
+from .telegram_client import TelegramClient
 
 logger = logging.getLogger("tg-signer")
 
@@ -255,13 +251,11 @@ def _client_startup_retry_meta(
     }
 
 
-class Client(BaseClient):
+class Client(TelegramClient):
     def __init__(self, name: str, *args, **kwargs):
         key = kwargs.pop("key", None)
         super().__init__(name, *args, **kwargs)
         self.key = key or str(pathlib.Path(self.workdir).joinpath(self.name).resolve())
-        if MemoryStorage is not None and self.in_memory and self.session_string:
-            self.storage = MemoryStorage(self.name, self.session_string)
 
     async def __aenter__(self):
         lock = _CLIENT_ASYNC_LOCKS.get(self.key)

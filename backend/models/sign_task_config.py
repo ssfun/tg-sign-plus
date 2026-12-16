@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
-
 from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, UniqueConstraint
 
 from backend.core.database import Base
+from backend.utils.timezone import utcnow_naive
 
 
 class SignTaskConfig(Base):
@@ -20,7 +19,7 @@ class SignTaskConfig(Base):
     enabled = Column(Boolean, default=True, nullable=False)
     sign_at = Column(String(64), nullable=True)
     next_scheduled_at = Column(DateTime, nullable=True, index=True)  # 预计执行时间
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow_naive, nullable=False)
     updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utcnow_naive, onupdate=utcnow_naive, nullable=False
     )

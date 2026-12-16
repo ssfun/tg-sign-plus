@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -19,6 +19,7 @@ from backend.utils.tg_session import (
     get_account_session_string,
     get_global_semaphore,
 )
+from backend.utils.timezone import utcnow_naive
 
 settings = get_settings()
 
@@ -73,7 +74,7 @@ class SignTaskChatCacheService:
         if not meta or not meta.last_cached_at:
             return True
         ttl = ttl_minutes if ttl_minutes > 0 else 1440
-        return datetime.utcnow() - meta.last_cached_at > timedelta(minutes=ttl)
+        return utcnow_naive() - meta.last_cached_at > timedelta(minutes=ttl)
 
     def _serialize_items(self, items: List[AccountChatCacheItem]) -> List[Dict[str, Any]]:
         return [
@@ -380,7 +381,7 @@ class SignTaskChatCacheService:
                     raise ValueError(f"账号 {account_name} 登录已失效，请重新登录")
                 raise
 
-            now = datetime.utcnow()
+            now = utcnow_naive()
             db = self._get_db()
 
             try:

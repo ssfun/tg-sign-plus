@@ -22,7 +22,7 @@ from backend.core.config import get_settings
 from backend.core.csrf import clear_csrf_cookie, set_csrf_cookie
 from backend.core.database import get_db
 from backend.core.rate_limit import limiter
-from backend.core.security import verify_password
+from backend.core.security import hash_password, is_legacy_hash, verify_password
 from backend.models.user import User
 from backend.schemas.auth import LoginRequest, TokenResponse, UserOut
 
@@ -86,6 +86,15 @@ def login(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="TOTP_REQUIRED_OR_INVALID",
             )
+
+    # Upgrade only after both factors pass. Commit with the refresh token.
+    # Never replace a concurrent password change or bind an unverified suffix.
+    if is_legacy_hash(user.password_hash) and len(payload.password.encode()) < 72:
+        updated = db.query(User).filter(
+            User.id == user.id, User.password_hash == user.password_hash
+        ).update({User.password_hash: hash_password(payload.password)}, synchronize_session=False)
+        if not updated:
+            raise HTTPException(status_code=401, detail="Invalid username or password")
 
     # 登录成功
     access_token = create_access_token(data={"sub": user.username})

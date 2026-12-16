@@ -5,11 +5,8 @@ from datetime import datetime
 from math import isfinite
 from typing import Any, Dict, List
 
-from backend.services.sign_task_runtime_contract import (
-    EVENT_BOOLEAN_COUNT_FIELDS,
-    EVENT_NUMERIC_BUDGET_FIELDS,
-    normalize_sign_actions,
-)
+from tg_signer_contracts.actions import SUPPORT_ACTION_DEPRECATED_ASSERT_KEYWORD_FIELDS, normalize_sign_actions
+from tg_signer_contracts.budgets import EVENT_BOOLEAN_COUNT_FIELDS, EVENT_NUMERIC_BUDGET_MINIMUMS, EVENT_NUMERIC_BUDGET_INT_FIELDS
 
 
 _TOP_LEVEL_INT_DEFAULTS = {
@@ -17,24 +14,13 @@ _TOP_LEVEL_INT_DEFAULTS = {
     "sign_interval": 1,
     "retry_count": 0,
 }
-_CHAT_NUMERIC_MINIMUMS = {
-    field.source: field.minimum for field in EVENT_NUMERIC_BUDGET_FIELDS
-}
-_CHAT_NUMERIC_MINIMUMS["delete_after"] = 0
-_CHAT_INT_FIELDS = {
-    field.source for field in EVENT_NUMERIC_BUDGET_FIELDS if field.caster is int
-} | {"delete_after"}
+_CHAT_NUMERIC_MINIMUMS = {**EVENT_NUMERIC_BUDGET_MINIMUMS, "delete_after": 0}
+_CHAT_INT_FIELDS = {*EVENT_NUMERIC_BUDGET_INT_FIELDS, "delete_after"}
 _CHAT_BOOL_FIELDS = {field.source for field in EVENT_BOOLEAN_COUNT_FIELDS}
 _ASSERT_KEYWORD_FIELDS = {
     "keywords",
 }
-_DEPRECATED_ASSERT_KEYWORD_FIELDS = {
-    "checked_keywords",
-    "retry_keywords",
-    "fail_keywords",
-    "account_fail_keywords",
-    "ignore_keywords",
-}
+_DEPRECATED_ASSERT_KEYWORD_FIELDS = set(SUPPORT_ACTION_DEPRECATED_ASSERT_KEYWORD_FIELDS)
 _EXECUTION_MODES = {"fixed", "range"}
 
 

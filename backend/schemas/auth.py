@@ -3,12 +3,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
-    password: str = Field(..., min_length=1, max_length=128)
+    # Older releases allowed longer passwords at setup/change time. Verify
+    # those in full so their owners can log in and choose a new password.
+    password: str = Field(..., min_length=1)
     totp_code: Optional[str] = Field(None, min_length=6, max_length=6)
 
 
@@ -23,5 +25,4 @@ class UserOut(BaseModel):
     username: str = Field(..., max_length=64)
     created_at: datetime
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)

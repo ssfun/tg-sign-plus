@@ -28,7 +28,7 @@ def utcnow_naive() -> datetime:
     Returns:
         不带时区信息的 UTC datetime 对象
     """
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return utcnow().replace(tzinfo=None)
 
 
 def to_utc(dt: datetime) -> datetime:
@@ -58,3 +58,8 @@ def from_timestamp(timestamp: float) -> datetime:
         UTC 时区的 datetime 对象
     """
     return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+
+
+def isoformat_utc(dt: datetime) -> str:
+    """按面板 API 的约定返回以 Z 结尾的 UTC 时间。"""
+    return to_utc(dt).isoformat().replace("+00:00", "Z")

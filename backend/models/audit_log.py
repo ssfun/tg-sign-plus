@@ -5,11 +5,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from sqlalchemy import Column, Integer, String, DateTime, Text
 
 from backend.core.database import Base
+from backend.utils.timezone import utcnow_naive
 
 
 class AuditLog(Base):
@@ -27,7 +26,7 @@ class AuditLog(Base):
     user_agent = Column(String(512), nullable=True)  # User-Agent
     details = Column(Text, nullable=True)  # 详细信息（JSON）
     status = Column(String(20), nullable=False, default="success")  # success/failure
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, nullable=False, default=utcnow_naive, index=True)
 
     def __repr__(self):
         return f"<AuditLog(id={self.id}, action={self.action}, user={self.username})>"

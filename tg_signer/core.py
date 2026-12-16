@@ -4,7 +4,6 @@ import logging
 import os
 import pathlib
 import random
-import sqlite3
 import time
 from collections import Counter
 from datetime import datetime, timedelta
@@ -15,9 +14,8 @@ from urllib import parse
 
 import httpx
 from croniter import CroniterBadCronError, croniter
-from pydantic import BaseModel, ValidationError
-from pyrogram import Client as BaseClient
-from pyrogram import errors, filters, raw
+from pydantic import ConfigDict, BaseModel, ValidationError
+from pyrogram import errors, filters
 from pyrogram.enums import ChatMembersFilter
 from pyrogram.handlers import EditedMessageHandler, MessageHandler
 from pyrogram.methods.utilities.idle import idle
@@ -56,114 +54,12 @@ from .text_cleaners import clean_text_for_match, clean_text_for_send
 from .utils import UserInput, print_to_user
 from tg_signer_contracts.errors import BusinessRetryableError
 
-# Monkeypatch sqlite3.connect to increase default timeout
-_original_sqlite3_connect = sqlite3.connect
-
-
-def _patched_sqlite3_connect(*args, **kwargs):
-    # Force timeout to be at least 10 seconds, even if Pyrogram sets it to 1
-    if "timeout" in kwargs:
-        if kwargs["timeout"] < 30:
-            kwargs["timeout"] = 30
-    else:
-        kwargs["timeout"] = 30
-    return _original_sqlite3_connect(*args, **kwargs)
-
-
-sqlite3.connect = _patched_sqlite3_connect
-
 def _read_int_env(name: str, default: int, minimum: int = 0) -> int:
     try:
         return max(int(os.environ.get(name, default)), minimum)
     except (TypeError, ValueError):
         return default
 
-
-def _read_float_env(name: str, default: float, minimum: float = 0.0) -> float:
-    try:
-        return max(float(os.environ.get(name, default)), minimum)
-    except (TypeError, ValueError):
-        return default
-
-
-# Monkeypatch pyrogram.Client.invoke to add backpressure and retry logic for updates
-_original_invoke = BaseClient.invoke
-_get_channel_diff_semaphore = asyncio.Semaphore(
-    _read_int_env("TG_CHANNEL_DIFF_CONCURRENCY", 2, minimum=1)
-)
-_tg_rpc_retries = _read_int_env("TG_RPC_RETRIES", 2, minimum=0)
-_tg_rpc_timeout = _read_float_env("TG_RPC_TIMEOUT", 30, minimum=1.0)
-_original_handle_updates = BaseClient.handle_updates
-
-
-def _is_network_timeout_error(exc: Exception) -> bool:
-    err_str = str(exc).lower()
-    return (
-        isinstance(exc, asyncio.TimeoutError)
-        or "timeout" in err_str
-        or "connection" in err_str
-        or "network" in err_str
-    )
-
-
-async def _patched_handle_updates(self, *args, **kwargs):
-    try:
-        return await _original_handle_updates(self, *args, **kwargs)
-    except Exception as e:
-        if _is_network_timeout_error(e):
-            logging.getLogger("tg-signer").debug(
-                "Drop Telegram update batch due to network error: %s", e
-            )
-            return None
-        raise
-
-
-BaseClient.handle_updates = _patched_handle_updates
-
-
-async def _patched_invoke(self, query, *args, **kwargs):
-    if len(args) < 1:
-        kwargs.setdefault("retries", _tg_rpc_retries)
-    if len(args) < 2:
-        kwargs.setdefault("timeout", _tg_rpc_timeout)
-
-    if isinstance(query, (raw.functions.updates.GetChannelDifference, raw.functions.updates.GetDifference)):
-        if len(args) < 1:
-            kwargs.setdefault("retries", _tg_rpc_retries)
-        if len(args) < 2:
-            kwargs.setdefault("timeout", _tg_rpc_timeout)
-        kwargs.setdefault("sleep_threshold", _read_int_env("TG_SLEEP_THRESHOLD", 120, minimum=0))
-
-        async with _get_channel_diff_semaphore:
-            max_retries = 2
-            base_delay = 1.0
-            for attempt in range(max_retries + 1):
-                try:
-                    return await _original_invoke(self, query, *args, **kwargs)
-                except Exception as e:
-                    err_str = str(e).lower()
-                    if _is_network_timeout_error(e) or "flood" in err_str:
-                        if attempt < max_retries:
-                            delay = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                            if "flood" in err_str and hasattr(e, "value"):
-                                delay = min(e.value, 3.0)  # Wait for a shorter time, max 3 seconds
-                            await asyncio.sleep(delay)
-                            continue
-
-                        logger.warning(f"Drop updates for {type(query).__name__} due to error: {e}")
-
-                        if isinstance(query, raw.functions.updates.GetChannelDifference):
-                            from pyrogram.raw.types.updates import (
-                                ChannelDifferenceEmpty,
-                            )
-                            return ChannelDifferenceEmpty(pts=query.pts, timeout=0, final=True)
-                        elif isinstance(query, raw.functions.updates.GetDifference):
-                            from pyrogram.raw.types.updates import DifferenceEmpty
-                            return DifferenceEmpty(date=query.date, seq=query.pts)
-                    raise
-    return await _original_invoke(self, query, *args, **kwargs)
-
-BaseClient.invoke = _patched_invoke
 
 logger = logging.getLogger("tg-signer")
 
@@ -622,8 +518,7 @@ class Waiter:
 class UserSignerWorkerContext(BaseModel):
     """签到工作上下文"""
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     waiter: Waiter
     last_callback_texts: dict  # 最近一次按钮弹窗文案, int -> str
@@ -775,7 +670,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
             "delete_after": delete_after,
             "actions": actions,
         }
-        return SignChatV3.parse_obj(cfgs)
+        return SignChatV3.model_validate(cfgs)
 
     def ask_for_config(self) -> "SignConfigV3":
         chats = []
@@ -804,7 +699,7 @@ class UserSigner(BaseUserWorker[SignConfigV3]):
 
         random_seconds_str = input("签到时间误差随机秒数（默认为0）: ") or "0"
         random_seconds = int(float(random_seconds_str))
-        config = SignConfigV3.parse_obj(
+        config = SignConfigV3.model_validate(
             {
                 "chats": chats,
                 "sign_at": sign_at,
@@ -1367,7 +1262,7 @@ class UserMonitor(BaseUserWorker[MonitorConfig]):
                     }
                 )
 
-        return MatchConfig.parse_obj(
+        return MatchConfig.model_validate(
             {
                 "chat_id": chat_id,
                 "rule": rule,

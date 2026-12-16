@@ -16,11 +16,8 @@ import {
   updateAccount,
   verifyAccountLogin,
   deleteAccount,
-  getAccountLogs,
-  clearAccountLogs,
   AccountInfo,
   AccountStatusItem,
-  AccountLog,
 } from "../../lib/api";
 import {
   Lightning,
@@ -35,6 +32,7 @@ import {
 } from "@phosphor-icons/react";
 import { useToast } from "../../components/ui/toast";
 import { PageLoading } from "../../components/ui/page-loading";
+import { AccountLogsDialog } from "./account-logs-dialog";
 import { DashboardFrame } from "../../components/dashboard-frame";
 import { EmptyState } from "../../components/ui/empty-state";
 import { IconButton } from "../../components/ui/icon-button";
@@ -68,13 +66,8 @@ export default function Dashboard() {
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // 日志弹窗
-  const [showLogsDialog, setShowLogsDialog] = useState(false);
-  const [logsAccountName, setLogsAccountName] = useState("");
-  const [accountLogs, setAccountLogs] = useState<AccountLog[]>([]);
-  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsAccountName, setLogsAccountName] = useState<string | null>(null);
   const [deleteAccountName, setDeleteAccountName] = useState<string | null>(null);
-  const [showClearLogsDialog, setShowClearLogsDialog] = useState(false);
 
   // 添加账号对话框
   const [showAddDialog, setShowAddDialog] = useState(false);
@@ -847,8 +840,9 @@ export default function Dashboard() {
         if (status !== "password_required") {
           setQrMessage("");
         }
-        if (res.expires_at) {
-          setQrLogin((prev) => (prev ? { ...prev, expires_at: res.expires_at } : prev));
+        const expiresAt = res.expires_at;
+        if (expiresAt) {
+          setQrLogin((prev) => (prev ? { ...prev, expires_at: expiresAt } : prev));
         }
 
         if (status === "success") {
@@ -1001,38 +995,6 @@ export default function Dashboard() {
     setShowAddDialog(false);
   };
 
-  const handleShowLogs = async (name: string) => {
-    if (!token) return;
-    setLogsAccountName(name);
-    setShowLogsDialog(true);
-    setLogsLoading(true);
-    try {
-      const logs = await getAccountLogs(name, 100);
-      setAccountLogs(logs);
-    } catch (err: any) {
-      addToast(formatErrorMessage("logs_fetch_failed", err), "error");
-    } finally {
-      setLogsLoading(false);
-    }
-  };
-
-  const handleClearLogs = async () => {
-    if (!token || !logsAccountName) return;
-    try {
-      setLoading(true);
-      await clearAccountLogs(logsAccountName);
-      addToast(t("clear_logs_success"), "success");
-      setShowClearLogsDialog(false);
-      setLogsLoading(true);
-      const logs = await getAccountLogs(logsAccountName, 100);
-      setAccountLogs(logs);
-    } catch (err: any) {
-      addToast(formatErrorMessage("clear_logs_failed", err), "error");
-    } finally {
-      setLogsLoading(false);
-      setLoading(false);
-    }
-  };
 
   useEffect(() => {
     if (!qrLogin?.expires_at || !qrActiveLoginIdRef.current) {
@@ -1271,7 +1233,7 @@ export default function Dashboard() {
                           className="!h-8 !w-8"
                           aria-label={t("logs")}
                           title={t("logs")}
-                          onClick={(e) => { e.stopPropagation(); handleShowLogs(acc.name); }}
+                          onClick={(e) => { e.stopPropagation(); setLogsAccountName(acc.name); }}
                         >
                           <ListDashes weight="bold" size={16} />
                         </IconButton>
@@ -1609,77 +1571,15 @@ export default function Dashboard() {
         </div>
       </ModalShell>
 
-      <ModalShell
-        open={showLogsDialog}
-        title={`${logsAccountName} ${t("running_logs")}`}
-        onClose={() => setShowLogsDialog(false)}
-        className="max-w-[52rem]"
-        contentClassName="max-h-[78vh] overflow-y-auto bg-[var(--bg-secondary)] p-4 font-mono text-[12px] leading-6 custom-scrollbar md:p-5"
-        footer={
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="rounded-full border border-[var(--border-secondary)] bg-[var(--bg-tertiary)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)]">
-              {t("logs_summary")
-                .replace("{count}", accountLogs.length.toString())
-                .replace("{days}", "3")}
-            </div>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-              {accountLogs.length > 0 && (
-                <Button variant="destructive" size="sm" onClick={() => setShowClearLogsDialog(true)} disabled={loading}>
-                  <Trash weight="bold" size={14} />
-                  {t("clear_logs")}
-                </Button>
-              )}
-              <Button variant="secondary" size="sm" onClick={() => setShowLogsDialog(false)}>
-                {t("close")}
-              </Button>
-            </div>
-          </div>
-        }
-      >
-        {logsLoading ? (
-          <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-[var(--border-secondary)] bg-[var(--bg-tertiary)] px-6 text-center text-[var(--text-tertiary)]">
-            <Spinner className="animate-spin" size={16} />
-            <div className="text-sm font-medium text-[var(--text-primary)]">{t("loading")}</div>
-          </div>
-        ) : accountLogs.length === 0 ? (
-          <div className="flex min-h-[220px] items-center justify-center rounded-2xl border border-dashed border-[var(--border-secondary)] bg-[var(--bg-tertiary)] px-6 text-center text-sm text-[var(--text-tertiary)]">
-            {t("no_logs")}
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {accountLogs.map((log, i) => (
-              <div key={i} className="overflow-hidden rounded-2xl border border-[var(--border-secondary)] bg-[var(--bg-secondary)] shadow-sm">
-                <div className="flex flex-col gap-3 border-b border-[var(--border-secondary)] bg-[var(--bg-tertiary)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--text-tertiary)]">
-                      {new Date(log.created_at).toLocaleString()}
-                    </div>
-                    <div className="text-sm font-semibold text-[var(--text-primary)]">
-                      {`${t("task_label")}：${log.task_name}${log.success ? t("task_exec_success") : t("task_exec_failed")}`}
-                    </div>
-                  </div>
-                  <StatusBadge tone={log.success ? "success" : "danger"}>
-                    {log.success ? t("success") : t("failure")}
-                  </StatusBadge>
-                </div>
-                <div className="space-y-3 p-4 md:p-5">
-                  {log.bot_message ? (
-                    <div className="rounded-2xl border border-[var(--border-secondary)] bg-[var(--bg-primary)] px-3 py-2.5 text-[var(--text-secondary)] whitespace-pre-wrap break-words leading-relaxed md:max-w-[46rem]">
-                      <span className="text-[var(--text-tertiary)]">{t("bot_reply")}：</span>
-                      {log.bot_message}
-                    </div>
-                  ) : null}
-                  {log.message && !["Success", "Failed", "执行成功", "执行失败"].includes(log.message.trim()) ? (
-                    <pre className="rounded-2xl border border-dashed border-[var(--border-secondary)] bg-[var(--bg-primary)] px-3 py-3 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-secondary)] overflow-x-auto md:max-w-[46rem]">
-                      {log.message}
-                    </pre>
-                  ) : null}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </ModalShell>
+      {token && logsAccountName && (
+        <AccountLogsDialog
+          key={logsAccountName}
+          account={logsAccountName}
+          onClose={() => setLogsAccountName(null)}
+          addToast={addToast}
+          formatErrorMessage={formatErrorMessage}
+        />
+      )}
 
       <ModalShell
         open={Boolean(deleteAccountName)}
@@ -1705,29 +1605,6 @@ export default function Dashboard() {
         <div className="text-sm text-[var(--text-secondary)]">{deleteAccountName || ""}</div>
       </ModalShell>
 
-      <ModalShell
-        open={showClearLogsDialog}
-        title={t("clear_logs")}
-        description={logsAccountName ? t("clear_logs_confirm").replace("{name}", logsAccountName) : t("clear_logs_confirm")}
-        onClose={() => {
-          if (!loading) {
-            setShowClearLogsDialog(false);
-          }
-        }}
-        className="max-w-md"
-        footer={
-          <div className="flex gap-3">
-            <Button variant="secondary" className="flex-1" onClick={() => setShowClearLogsDialog(false)} disabled={loading}>
-              {t("cancel")}
-            </Button>
-            <Button variant="destructive" className="flex-1" onClick={handleClearLogs} disabled={loading}>
-              {loading ? <Spinner className="animate-spin" /> : t("clear_logs")}
-            </Button>
-          </div>
-        }
-      >
-        <div className="text-sm text-[var(--text-secondary)]">{logsAccountName || ""}</div>
-      </ModalShell>
     </DashboardFrame>
   );
 }

@@ -1,3 +1,4 @@
+import { CHAT_OPTION_FIELDS, WAIT_MIN, WAIT_MAX } from "../../../lib/api/generated";
 import type { SignTaskAction, SignTaskChat } from "../../../lib/api";
 
 export type ActionTypeOption = "1" | "2" | "3" | "ai_vision" | "ai_logic" | "ai_poetry" | "assert_success" | "wait";
@@ -43,7 +44,7 @@ export type TaskFormState = {
     range_end: string;
 };
 
-export const isValidWaitSeconds = (seconds: number): boolean => Number.isInteger(seconds) && seconds >= 1 && seconds <= 300;
+export const isValidWaitSeconds = (seconds: number): boolean => Number.isInteger(seconds) && seconds >= WAIT_MIN && seconds <= WAIT_MAX;
 
 export const defaultTaskAction = (): TaskFormAction => ({ action: 1, text: "" });
 export function initialTaskForm(mode: TaskFormState["execution_mode"]): TaskFormState {
@@ -131,11 +132,11 @@ export const DICE_OPTIONS = [
 ] as const;
 
 
-export const CHAT_OPTION_FIELDS = ["event_timeout", "event_retries", "event_retry_wait", "event_history_limit", "event_history_failure_threshold", "event_history_rescue_interval", "event_history_rpc_timeout", "event_history_result_max_age", "event_action_timeout", "event_send_timeout", "event_media_timeout", "event_ai_timeout", "event_callback_timeout", "event_callback_retries", "event_ai_fallback", "delete_after"] as const;
+export { CHAT_OPTION_FIELDS };
 
 export function chatToForm(chat: SignTaskChat): Partial<TaskFormState> {
     return {
-        ...Object.fromEntries(CHAT_OPTION_FIELDS.map(key => [key, chat[key]])),
+        ...Object.fromEntries(CHAT_OPTION_FIELDS.map(key => [key, chat[key] ?? undefined])),
         chat_id: chat.chat_id,
         chat_id_manual: String(chat.chat_id),
         chat_name: chat.name || "",

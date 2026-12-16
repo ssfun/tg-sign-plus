@@ -12,7 +12,6 @@ import logging
 import os
 import secrets
 import time
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from backend.core.config import get_settings
@@ -28,6 +27,7 @@ from backend.utils.tg_session import (
     list_account_profiles,
     set_account_session_string,
 )
+from backend.utils.timezone import from_timestamp, isoformat_utc, utcnow
 
 settings = get_settings()
 logger = logging.getLogger("backend.qr_login")
@@ -135,10 +135,10 @@ class TelegramService:
         2. 使用单次 get_me 探活，避免执行重操作。
         3. 将“会话失效”与“临时网络错误”分开，前端可据此决定是否引导重新登录。
         """
-        from pyrogram import Client
+        from tg_signer.telegram_client import TelegramClient as Client
         from tg_signer.client_manager import get_api_config, get_proxy
 
-        checked_at = datetime.utcnow().isoformat() + "Z"
+        checked_at = isoformat_utc(utcnow())
 
         if not self.account_exists(account_name):
             return {
@@ -476,7 +476,7 @@ class TelegramService:
         self, account_name: str, phone_number: str, proxy: Optional[str] = None,
         chat_cache_ttl_minutes: Optional[int] = None,
     ) -> Dict[str, Any]:
-        from pyrogram import Client
+        from tg_signer.telegram_client import TelegramClient as Client
         from pyrogram.errors import FloodWait, PhoneNumberInvalid
         from backend.services.config import get_config_service
 
@@ -720,7 +720,7 @@ class TelegramService:
         current = int(data.get("expires_ts") or 0)
         if current < min_expires:
             data["expires_ts"] = min_expires
-            data["expires_at"] = datetime.utcfromtimestamp(min_expires).isoformat() + "Z"
+            data["expires_at"] = isoformat_utc(from_timestamp(min_expires))
 
     async def _expire_qr_login(self, login_id: str, expires_ts: int) -> None:
         while True:
@@ -747,7 +747,8 @@ class TelegramService:
     ) -> Dict[str, Any]:
         import gc
 
-        from pyrogram import Client, handlers, raw
+        from pyrogram import handlers, raw
+        from tg_signer.telegram_client import TelegramClient as Client
         from pyrogram.errors import FloodWait
 
         from tg_signer.client_manager import close_client_by_name
@@ -831,7 +832,7 @@ class TelegramService:
 
             token_expires = getattr(result, "expires", None)
             expires_ts = self._normalize_login_token_expires(token_expires)
-            expires_at = datetime.utcfromtimestamp(expires_ts).isoformat() + "Z"
+            expires_at = isoformat_utc(from_timestamp(expires_ts))
             qr_uri = "tg://login?token=" + base64.urlsafe_b64encode(
                 token_bytes
             ).decode("utf-8")
@@ -882,9 +883,7 @@ class TelegramService:
                             data["expires_ts"] = self._normalize_login_token_expires(
                                 token_expires
                             )
-                            data["expires_at"] = datetime.utcfromtimestamp(
-                                data["expires_ts"]
-                            ).isoformat() + "Z"
+                            data["expires_at"] = isoformat_utc(from_timestamp(data["expires_ts"]))
                         data["scan_seen"] = True
                         data["status"] = "scanned_wait_confirm"
                         self._log_qr_state(login_id, "scanned_wait_confirm", data)
@@ -1116,9 +1115,7 @@ class TelegramService:
                         data["expires_ts"] = self._normalize_login_token_expires(
                             token_expires
                         )
-                        data["expires_at"] = datetime.utcfromtimestamp(
-                            data["expires_ts"]
-                        ).isoformat() + "Z"
+                        data["expires_at"] = isoformat_utc(from_timestamp(data["expires_ts"]))
                     if result.token:
                         data["token"] = result.token
                     data["status"] = "scanned_wait_confirm"
@@ -1188,9 +1185,7 @@ class TelegramService:
                                         data["expires_ts"] = self._normalize_login_token_expires(
                                             token_expires
                                         )
-                                        data["expires_at"] = datetime.utcfromtimestamp(
-                                            data["expires_ts"]
-                                        ).isoformat() + "Z"
+                                        data["expires_at"] = isoformat_utc(from_timestamp(data["expires_ts"]))
                                     if export_result.token:
                                         data["token"] = export_result.token
                                     data["status"] = "scanned_wait_confirm"
@@ -1397,9 +1392,7 @@ class TelegramService:
                             data["expires_ts"] = self._normalize_login_token_expires(
                                 token_expires
                             )
-                            data["expires_at"] = datetime.utcfromtimestamp(
-                                data["expires_ts"]
-                            ).isoformat() + "Z"
+                            data["expires_at"] = isoformat_utc(from_timestamp(data["expires_ts"]))
                         if result.token:
                             data["token"] = result.token
 
@@ -1484,9 +1477,7 @@ class TelegramService:
                                     data["expires_ts"] = (
                                         self._normalize_login_token_expires(token_expires)
                                     )
-                                    data["expires_at"] = datetime.utcfromtimestamp(
-                                        data["expires_ts"]
-                                    ).isoformat() + "Z"
+                                    data["expires_at"] = isoformat_utc(from_timestamp(data["expires_ts"]))
                                 if export_result.token:
                                     data["token"] = export_result.token
                         except Exception:
@@ -1542,9 +1533,7 @@ class TelegramService:
                         data["expires_ts"] = self._normalize_login_token_expires(
                             token_expires
                         )
-                        data["expires_at"] = datetime.utcfromtimestamp(
-                            data["expires_ts"]
-                        ).isoformat() + "Z"
+                        data["expires_at"] = isoformat_utc(from_timestamp(data["expires_ts"]))
                     if data.get("token") != result.token:
                         data["token"] = result.token
                     raise ValueError("请先在手机端确认登录")

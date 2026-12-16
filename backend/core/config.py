@@ -5,12 +5,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
-from backend.utils.storage import get_initial_data_dir, get_writable_base_dir
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-try:
-    from pydantic.v1 import BaseSettings, Field, root_validator, validator
-except ImportError:
-    from pydantic import BaseSettings, Field, root_validator, validator
+from backend.utils.storage import get_initial_data_dir, get_writable_base_dir
 
 
 def get_default_base_dir() -> Path:
@@ -85,7 +83,7 @@ class Settings(BaseSettings):
     # 使用函数获取默认密钥
     secret_key: str = Field(default_factory=get_default_secret_key)
 
-    @validator("secret_key", always=True)
+    @field_validator("secret_key")
     def validate_secret_key(cls, value):
         value = value.strip()
         if (
@@ -112,7 +110,7 @@ class Settings(BaseSettings):
     session_dir: Optional[Path] = None
     logs_dir: Optional[Path] = None
 
-    @root_validator(pre=True)
+    @model_validator(mode="before")
     def _database_url_env_alias(cls, values):
         if values.get("database_url"):
             return values
@@ -121,10 +119,9 @@ class Settings(BaseSettings):
             values["database_url"] = database_url
         return values
 
-    class Config:
-        env_file = ".env"
-        env_prefix = "APP_"
-        case_sensitive = False
+    model_config = SettingsConfigDict(
+        env_file=".env", env_prefix="APP_", case_sensitive=False, extra="ignore"
+    )
 
     def resolve_workdir(self) -> Path:
         return self.signer_workdir or self.resolve_base_dir() / ".signer"

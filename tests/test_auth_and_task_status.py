@@ -22,7 +22,12 @@ import backend.models  # noqa: F401
 
 
 @pytest.fixture
-def panel(monkeypatch):
+def totp():
+    return pyotp.TOTP(pyotp.random_base32())
+
+
+@pytest.fixture
+def panel(monkeypatch, totp):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine)
@@ -30,7 +35,7 @@ def panel(monkeypatch):
     # transaction. Keep both session factories on this isolated test database.
     monkeypatch.setattr("backend.core.auth.get_session_local", lambda: sessions)
     with sessions() as db:
-        db.add(User(username="admin", password_hash=hash_password("Regression123!"), totp_secret="JBSWY3DPEHPK3PXP"))
+        db.add(User(username="admin", password_hash=hash_password("Regression123!"), totp_secret=totp.secret))
         db.commit()
     app = FastAPI()
     app.include_router(auth_router, prefix="/api/auth")
@@ -47,6 +52,7 @@ def panel(monkeypatch):
             yield db
     calls = []
     service = SimpleNamespace(
+        history_pending=lambda account, task: False,
         task_exists=lambda task, account: {"name": task} if (task, account) == ("sign", "test-account") else None,
         is_task_running=lambda task, account_name: calls.append((task, account_name)) or True,
     )
@@ -57,11 +63,11 @@ def panel(monkeypatch):
     engine.dispose()
 
 
-def test_totp_refresh_csrf_and_logout(panel):
+def test_totp_refresh_csrf_and_logout(panel, totp):
     client, _ = panel
     credentials = {"username": "admin", "password": "Regression123!"}
     assert client.post("/api/auth/login", json=credentials).status_code == 401
-    response = client.post("/api/auth/login", json={**credentials, "totp_code": pyotp.TOTP("JBSWY3DPEHPK3PXP").now()})
+    response = client.post("/api/auth/login", json={**credentials, "totp_code": totp.now()})
     assert response.status_code == 200
     refresh = client.cookies.get("tg-signer-refresh")
     assert refresh

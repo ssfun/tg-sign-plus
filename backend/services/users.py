@@ -23,34 +23,30 @@ def ensure_admin(db: Session, username: str = "admin", password: str = None):
     if first_user:
         return first_user
 
-    if not password:
-        env_pwd = os.getenv("ADMIN_PASSWORD")
-        if env_pwd:
-            password = env_pwd
-            # 验证环境变量中的密码强度
-            try:
-                validate_password_strength(password)
-            except ValidationError as e:
-                logger.error(f"ADMIN_PASSWORD 不符合密码强度要求: {e}")
-                raise RuntimeError(f"ADMIN_PASSWORD 不符合密码强度要求: {e}")
-        else:
-            # 默认密码不符合强度要求，生成一个强密码
-            import secrets
-            import string
-            # 生成包含大小写字母和数字的 16 位随机密码
-            alphabet = string.ascii_letters + string.digits
-            password = ''.join(secrets.choice(alphabet) for _ in range(16))
-            # 确保包含大写、小写和数字
-            password = 'Admin' + password[5:] + '123'
-            from backend.core.config import get_settings
+    password = password or os.getenv("ADMIN_PASSWORD")
+    if password:
+        try:
+            validate_password_strength(password)
+        except ValidationError as e:
+            raise RuntimeError(f"ADMIN_PASSWORD 不符合密码强度要求: {e}") from e
+    else:
+        # 默认密码不符合强度要求，生成一个强密码
+        import secrets
+        import string
+        # 生成包含大小写字母和数字的 16 位随机密码
+        alphabet = string.ascii_letters + string.digits
+        password = ''.join(secrets.choice(alphabet) for _ in range(16))
+        # 确保包含大写、小写和数字
+        password = 'Admin' + password[5:] + '123'
+        from backend.core.config import get_settings
 
-            password_file = get_settings().resolve_base_dir() / "initial_admin_password.txt"
-            password_file.write_text(password, encoding="utf-8")
-            password_file.chmod(0o600)
-            logger.warning(
-                "SECURITY WARNING: Default admin account created with a random password. "
-                f"Password file: {password_file}. Change it immediately or set ADMIN_PASSWORD."
-            )
+        password_file = get_settings().resolve_base_dir() / "initial_admin_password.txt"
+        password_file.write_text(password, encoding="utf-8")
+        password_file.chmod(0o600)
+        logger.warning(
+            "SECURITY WARNING: Default admin account created with a random password. "
+            f"Password file: {password_file}. Change it immediately or set ADMIN_PASSWORD."
+        )
 
     # 如果没有任何用户，则创建默认管理员
     new_user = User(username=username, password_hash=hash_password(password))

@@ -7,8 +7,9 @@ Session 存储层抽象。
 from __future__ import annotations
 
 import abc
-from datetime import datetime
 from typing import Any, Dict, List, Optional
+
+from backend.utils.timezone import utcnow_naive
 
 
 class SessionStore(abc.ABC):
@@ -98,7 +99,7 @@ class DatabaseSessionStore(SessionStore):
             row = db.query(AccountSession).filter_by(account_name=account_name).first()
             if row:
                 row.session_string = session_string.strip()
-                row.updated_at = datetime.utcnow()
+                row.updated_at = utcnow_naive()
             else:
                 row = AccountSession(
                     account_name=account_name,
@@ -165,7 +166,7 @@ class DatabaseSessionStore(SessionStore):
             if chat_cache_ttl_minutes is not None:
                 ttl = int(chat_cache_ttl_minutes)
                 row.chat_cache_ttl_minutes = ttl if ttl > 0 else 1
-            row.updated_at = datetime.utcnow()
+            row.updated_at = utcnow_naive()
             db.commit()
         except Exception:
             db.rollback()

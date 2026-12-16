@@ -15,6 +15,7 @@ from backend.core.config import get_settings
 from backend.services.sign_task_history import SignTaskHistoryService
 from backend.services.sign_task_management import SignTaskManagementService
 from backend.services.sign_task_results import task_already_running_result
+from backend.utils.timezone import utcnow_naive
 
 settings = get_settings()
 
@@ -46,6 +47,10 @@ class SignTaskService:
         self._active_logs: Dict[tuple[str, str], List[str]] = {}  # (account, task) -> logs
         self._active_log_offsets: Dict[tuple[str, str], Dict[str, int]] = {}  # (account, task) -> dropped count
         self._active_tasks: Dict[tuple[str, str], bool] = {}  # (account, task) -> running
+        self._workers: set[asyncio.Task] = set()
+        self._pending_history: set[tuple[str, str]] = set()
+        self._stop_retries = asyncio.Event()
+        self._closing = False
         self._starting_tasks: set[tuple[str, str]] = set()
         self._account_last_run_end: Dict[str, float] = {}  # 账号最后一次结束时间
         self._account_cooldown_seconds = int(
@@ -96,7 +101,7 @@ class SignTaskService:
                 account_last_run_end=self._account_last_run_end,
                 account_cooldown_seconds=self._account_cooldown_seconds,
                 get_task=self._get_task_config,
-                save_run_info=self._save_run_info,
+                save_run_info=self._persist_run,
             )
         return self._executor
 
@@ -135,6 +140,7 @@ class SignTaskService:
         flow_logs: Optional[List[str]] = None,
         flow_items: Optional[List[Dict[str, Any]]] = None,
         run_summary: Optional[Dict[str, Any]] = None,
+        run_id: str | None = None,
     ):
         """保存任务执行历史"""
         self._history_service.save_run_info(
@@ -145,7 +151,70 @@ class SignTaskService:
             flow_logs=flow_logs,
             flow_items=flow_items,
             run_summary=run_summary,
+            run_id=run_id,
         )
+
+    def history_pending(self, account_name: str, task_name: str) -> bool:
+        return (account_name, task_name) in self._pending_history
+
+    def pending_history_count(self, account_name: str | None = None) -> int:
+        if not account_name:
+            return len(self._pending_history)
+        return sum(account == account_name for account, _ in self._pending_history.copy())
+
+    async def _persist_run(self, task_name, success, message, account_name, *, run_id: str, **details):
+        # Keep the original worker and reservation until the transaction commits.
+        # Only repeat the idempotent run_id-guarded write, never the signer.
+        key = (account_name, task_name)
+        recorded_at = utcnow_naive()
+        delay = 1
+        while True:
+            try:
+                await asyncio.to_thread(
+                    self._history_service.save_run_info,
+                    task_name, success, message, account_name,
+                    run_id=run_id, recorded_at=recorded_at, **details,
+                )
+            except Exception as exc:
+                self._pending_history.add(key)
+                if self._closing:
+                    raise
+                logging.getLogger("backend.sign_tasks").warning(
+                    "运行记录写入失败，%s 秒后重试 account=%s task=%s run_id=%s error=%s",
+                    delay, account_name, task_name, run_id, type(exc).__name__,
+                )
+                # Shutdown wakes the backoff for one final attempt before restart recovery.
+                try:
+                    await asyncio.wait_for(self._stop_retries.wait(), timeout=delay)
+                except TimeoutError:
+                    delay = min(delay * 2, 60)
+            else:
+                self._pending_history.discard(key)
+                return
+
+    def recover_interrupted_runs(self):
+        # Called once, before accepting requests or starting the scheduler.
+        self._closing = False
+        self._stop_retries = asyncio.Event()
+        self._pending_history.clear()
+        for run in self._history_repo.unfinished_runs():
+            self._history_service.save_run_info(
+                run.task_name, False, "服务异常中断，执行结果未知，未自动重发",
+                run.account_name, run_id=run.run_id, recorded_at=run.started_at,
+                flow_items=[{"event": "task_interrupted", "stage": "result", "level": "error",
+                             "meta": {"started_at": run.started_at.isoformat() + "Z"}}],
+            )
+
+    async def shutdown_workers(self):
+        self._closing = True
+        self._stop_retries.set()
+        # Let newly accepted workers enter their cancellation handlers.
+        await asyncio.sleep(0)
+        workers = list(self._workers)
+        for worker in workers:
+            if not worker.cancelling():
+                worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
 
     def _now(self):
         return self._history_service._now()
@@ -171,11 +240,13 @@ class SignTaskService:
             self._history_repo.get_latest_summaries, account_name=account_name,
         )
 
-    def list_task_configs(self, account_name: Optional[str] = None) -> List[Dict[str, Any]]:
-        return self._config_repo.list_configs(account_name)
+    def list_task_configs(
+        self, account_name: Optional[str] = None, *, invalid: set[tuple[str, str]] | None = None
+    ) -> List[Dict[str, Any]]:
+        return self._config_repo.list_configs(account_name, invalid=invalid)
 
-    def startup_tasks(self) -> list[dict]:
-        tasks = self.list_task_configs()
+    def startup_tasks(self, *, invalid: set[tuple[str, str]]) -> list[dict]:
+        tasks = self.list_task_configs(invalid=invalid)
         ranges = [t for t in tasks if t["enabled"] and t["execution_mode"] == "range"]
         if ranges:
             latest = self._history_repo.latest_times()
@@ -383,20 +454,26 @@ class SignTaskService:
         """
         return await self.run_task_with_logs(account_name, task_name)
 
+    def _reservation_error(self, account_name: str, task_name: str) -> Dict[str, Any]:
+        if self.history_pending(account_name, task_name):
+            return {
+                "success": False, "started": False, "output": "",
+                "code": "TASK_HISTORY_PENDING",
+                "error": "上次执行结果正在重试保存，请勿重复运行",
+            }
+        return task_already_running_result()
+
     async def start_task_in_background(
         self, account_name: str, task_name: str
     ) -> Dict[str, Any]:
-        task = self._get_task_config(task_name, account_name=account_name)
-        if not task:
-            raise ValueError(f"任务 {task_name} 不存在")
-
         task_key = self._task_key(account_name, task_name)
-        if self.is_task_running(task_name, account_name=account_name):
-            return task_already_running_result()
+        run_id = await self.reserve_run(account_name, task_name)
+        if run_id is None:
+            return self._reservation_error(account_name, task_name)
 
         async def _run_in_background() -> None:
             try:
-                await self.run_task_with_logs(account_name, task_name)
+                await self.run_task_with_logs(account_name, task_name, run_id=run_id)
             except Exception:
                 logging.getLogger("backend.sign_tasks").exception(
                     "后台签到任务异常退出: account=%s task=%s",
@@ -405,8 +482,6 @@ class SignTaskService:
                 )
                 self._active_tasks.pop(task_key, None)
                 raise
-            finally:
-                self._starting_tasks.discard(task_key)
 
         self._starting_tasks.add(task_key)
         background_task = asyncio.create_task(
@@ -414,7 +489,11 @@ class SignTaskService:
             name=f"sign-task:{account_name}:{task_name}",
         )
 
+        self._workers.add(background_task)
+
         def _consume_background_result(task: asyncio.Task) -> None:
+            self._workers.discard(task)
+            self._starting_tasks.discard(task_key)
             try:
                 task.result()
             except asyncio.CancelledError:
@@ -469,19 +548,54 @@ class SignTaskService:
         """检查任务是否正在运行"""
         if account_name:
             task_key = self._task_key(account_name, task_name)
+            if task_key in self._pending_history:
+                return False
             return (
                 task_key in self._starting_tasks
                 or self._active_tasks.get(task_key, False)
             )
         return (
-            any(key[1] == task_name for key in self._starting_tasks)
-            or any(key[1] == task_name for key, running in self._active_tasks.items() if running)
+            any(key[1] == task_name and key not in self._pending_history for key in self._starting_tasks)
+            or any(key[1] == task_name and key not in self._pending_history for key, running in self._active_tasks.items() if running)
         )
 
+    async def reserve_run(self, account_name, task_name, **options):
+        if self._closing or self.history_pending(account_name, task_name):
+            return None
+        if self.is_task_running(task_name, account_name):
+            return None
+        worker = asyncio.current_task()
+        self._workers.add(worker)
+        claim = asyncio.create_task(asyncio.to_thread(
+            self._config_repo.claim_run, task_name, account_name, **options
+        ))
+        try:
+            return await asyncio.shield(claim)
+        except asyncio.CancelledError:
+            # A DB thread can still commit after the HTTP request is gone.
+            run_id = await claim
+            if run_id:
+                await self._persist_run(
+                    task_name, False, "启动任务时取消，未执行",
+                    account_name, run_id=run_id,
+                )
+            raise
+        finally:
+            self._workers.discard(worker)
+
     async def run_task_with_logs(
-        self, account_name: str, task_name: str
+        self, account_name: str, task_name: str, *, run_id: str | None = None
     ) -> Dict[str, Any]:
-        return await self.executor.run_task_with_logs(account_name, task_name)
+        if run_id is None:
+            run_id = await self.reserve_run(account_name, task_name)
+            if run_id is None:
+                return self._reservation_error(account_name, task_name)
+        worker = asyncio.current_task()
+        self._workers.add(worker)
+        try:
+            return await self.executor.run_task_with_logs(account_name, task_name, task_run_id=run_id)
+        finally:
+            self._workers.discard(worker)
 
 
 # 创建全局实例

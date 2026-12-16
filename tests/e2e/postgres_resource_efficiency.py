@@ -4,7 +4,7 @@ E2E_POSTGRES_URL=postgresql://.../efficiency_e2e python ... --output /tmp/artifa
 
 from __future__ import annotations
 import argparse
-from datetime import datetime, timedelta
+import atexit
 import json
 import os
 from pathlib import Path
@@ -21,6 +21,7 @@ assert (
     parsed.hostname in ("localhost", "127.0.0.1") and parsed.path == "/efficiency_e2e"
 )
 data = tempfile.TemporaryDirectory(prefix="tg-pg-e2e-")
+atexit.register(data.cleanup)
 os.environ.update(
     APP_DATABASE_URL=url, APP_DATA_DIR=data.name, APP_SECRET_KEY="isolated-postgres-e2e"
 )
@@ -50,6 +51,7 @@ from sqlalchemy import text, inspect
 import backend.models
 from backend.core.database import get_engine, get_session_local
 from backend.core.schema_migrator import upgrade_schema
+from backend.utils.timezone import utcnow_naive
 from backend.repositories.sign_task_config_repo import get_sign_task_config_repo
 from backend.repositories.sign_task_history_repo import get_sign_task_history_repo
 from backend.models.sign_task_run import SignTaskRun
@@ -57,14 +59,14 @@ from backend.models.sign_task_run import SignTaskRun
 engine = get_engine()
 upgrade_schema(engine)
 with engine.begin() as c:
-    c.exec_driver_sql("ALTER TABLE sign_task_runs DROP COLUMN summary_json")
-    c.exec_driver_sql("DROP INDEX ix_sign_task_runs_account_task_time")
-    c.exec_driver_sql("UPDATE schema_version SET version=4 WHERE id=1")
-assert upgrade_schema(engine) == 5
-assert upgrade_schema(engine) == 5
-assert "ix_sign_task_runs_account_task_time" in {
-    i["name"] for i in inspect(engine).get_indexes("sign_task_runs")
-}
+    c.exec_driver_sql("ALTER TABLE sign_task_runs DROP COLUMN flow_truncated")
+    c.exec_driver_sql("DROP TABLE sign_task_executions")
+    c.exec_driver_sql("UPDATE schema_version SET version=2 WHERE id=1")
+assert upgrade_schema(engine) == 6
+assert "sign_task_executions" in inspect(engine).get_table_names()
+from migration_recovery import verify_migration_recovery
+
+recovery = verify_migration_recovery(engine)
 repo = get_sign_task_history_repo()
 get_sign_task_config_repo().save_config("sign", "pg", {"sign_at": "09:00", "chats": []})
 for i in range(5):
@@ -90,7 +92,7 @@ with get_session_local()() as db:
             success=True,
             message="legacy",
             flow_items="[]",
-            created_at=datetime.utcnow(),
+            created_at=utcnow_naive(),
         )
     )
     db.commit()
@@ -128,8 +130,9 @@ with engine.connect() as c:
 engine.dispose()
 args.output.mkdir(parents=True, exist_ok=True)
 result = {
+    "migration": recovery,
     "passed": True,
-    "v4_migration": True,
+    "v2_and_v4_migrations_to_v6": True,
     "summary_and_legacy_queries": True,
     "sql_limit_and_pruning": True,
     "reports_export_and_clear": True,

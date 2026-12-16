@@ -80,9 +80,14 @@ export const logout = async () => {
   } catch {
     // ignore logout errors
   }
+  redirectToLogin();
+};
+
+export const redirectToLogin = () => {
   clearToken();
   if (typeof window !== "undefined") {
-    window.location.href = "/";
+    // Discard the authenticated document and its in-memory state on logout.
+    window.location.replace(new URL("/", window.location.origin));
   }
 };
 

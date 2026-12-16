@@ -18,19 +18,19 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, StrictStr, validator
+from pydantic import ConfigDict, BaseModel, Field, StrictBool, StrictFloat, StrictInt, StrictStr, field_validator
 
 from backend.core.auth import get_current_user_readonly, verify_token
 from backend.core.database import get_session_local
 from backend.core.validators import ValidationError, validate_account_name, validate_panel_task_name
 from backend.repositories.sign_task_config_repo import TaskConflict, get_sign_task_config_repo
 from backend.repositories.sign_task_history_repo import get_sign_task_history_repo
-from backend.services.sign_task_runtime_contract import (
+from backend.services.sign_tasks import SignTaskService, get_sign_task_service
+from tg_signer_contracts.actions import normalize_sign_actions
+from tg_signer_contracts.budgets import (
     EVENT_CHAT_RUNTIME_CONFIG_FIELDS,
     EVENT_NUMERIC_BUDGET_MINIMUMS,
-    normalize_sign_actions,
 )
-from backend.services.sign_tasks import SignTaskService, get_sign_task_service
 
 router = APIRouter()
 
@@ -61,8 +61,7 @@ DiagnosticPrimitive = Union[StrictBool, StrictInt, StrictFloat, StrictStr, None]
 class ChatConfig(BaseModel):
     """Chat 配置"""
 
-    class Config:
-        allow_inf_nan = False
+    model_config = ConfigDict(allow_inf_nan=False)
 
     chat_id: int = Field(..., description="Chat ID")
     name: str = Field("", description="Chat 名称")
@@ -84,7 +83,7 @@ class ChatConfig(BaseModel):
     event_callback_retries: Optional[int] = Field(None, ge=_BUDGET_MIN["event_callback_retries"], description="事件引擎按钮 callback RPC 重试次数")
     event_ai_fallback: Optional[bool] = Field(None, description="事件引擎未知交互 AI 兜底")
 
-    @validator("chat_id", pre=True)
+    @field_validator("chat_id", mode="before")
     def validate_chat_id(cls, value):
         if isinstance(value, bool) or value in ("", None):
             raise ValueError("会话 chat_id 必须为非零整数")
@@ -98,23 +97,23 @@ class ChatConfig(BaseModel):
             raise ValueError("会话 chat_id 必须为非零整数")
         return chat_id
 
-    @validator("actions")
+    @field_validator("actions")
     def validate_actions(cls, actions):
         return normalize_sign_actions(actions)
 
-    @validator(*_CHAT_RUNTIME_CONFIG_FIELDS, "delete_after", pre=True, always=True)
+    @field_validator(*_CHAT_RUNTIME_CONFIG_FIELDS, "delete_after", mode="before")
     def normalize_blank_runtime_config(cls, value):
         if isinstance(value, str) and not value.strip():
             return None
         return value
 
-    @validator(*_CHAT_OPTIONAL_NUMERIC_CONFIG_FIELDS, pre=True, always=True)
-    def reject_bool_runtime_numbers(cls, value, field):
+    @field_validator(*_CHAT_OPTIONAL_NUMERIC_CONFIG_FIELDS, mode="before")
+    def reject_bool_runtime_numbers(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
+            raise ValueError(f"{info.field_name} 必须为数字")
         return value
 
-    @validator("event_ai_fallback", pre=True, always=True)
+    @field_validator("event_ai_fallback", mode="before")
     def reject_numeric_event_ai_fallback(cls, value):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             raise ValueError("event_ai_fallback 必须为布尔值")
@@ -127,7 +126,7 @@ class SignTaskCreate(BaseModel):
     name: str = Field(..., description="任务名称")
     account_name: str = Field(..., description="关联的账号名称")
     sign_at: str = Field(..., description="签到时间（CRON 表达式）")
-    chats: List[ChatConfig] = Field(..., min_items=1, description="Chat 配置列表")
+    chats: List[ChatConfig] = Field(..., min_length=1, description="Chat 配置列表")
     random_seconds: int = Field(0, ge=0, description="随机延迟秒数")
     sign_interval: Optional[int] = Field(
         None, ge=0, description="签到间隔秒数，留空使用全局配置或随机 1-120 秒"
@@ -137,11 +136,11 @@ class SignTaskCreate(BaseModel):
     range_start: Optional[str] = Field(None, description="随机范围开始时间")
     range_end: Optional[str] = Field(None, description="随机范围结束时间")
 
-    @validator("name")
+    @field_validator("name")
     def name_must_be_valid_filename(cls, v):
         return validate_panel_task_name(v)
 
-    @validator("execution_mode", pre=True, always=True)
+    @field_validator("execution_mode", mode="before")
     def validate_execution_mode(cls, value):
         if value in ("", None):
             return "fixed"
@@ -150,10 +149,10 @@ class SignTaskCreate(BaseModel):
             raise ValueError("执行模式必须为 fixed 或 range")
         return mode
 
-    @validator(*_TASK_OPTIONAL_NUMERIC_CONFIG_FIELDS, pre=True, always=True)
-    def reject_bool_task_numbers(cls, value, field):
+    @field_validator(*_TASK_OPTIONAL_NUMERIC_CONFIG_FIELDS, mode="before")
+    def reject_bool_task_numbers(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
+            raise ValueError(f"{info.field_name} 必须为数字")
         return value
 
 
@@ -161,7 +160,7 @@ class SignTaskUpdate(BaseModel):
     """更新签到任务请求"""
 
     sign_at: Optional[str] = Field(None, description="签到时间（CRON 表达式）")
-    chats: Optional[List[ChatConfig]] = Field(None, min_items=1, description="Chat 配置列表")
+    chats: Optional[List[ChatConfig]] = Field(None, min_length=1, description="Chat 配置列表")
     random_seconds: Optional[int] = Field(None, ge=0, description="随机延迟秒数")
     sign_interval: Optional[int] = Field(None, ge=0, description="签到间隔秒数")
     retry_count: Optional[int] = Field(None, ge=0, description="失败重试次数")
@@ -169,7 +168,7 @@ class SignTaskUpdate(BaseModel):
     range_start: Optional[str] = Field(None, description="随机范围开始时间")
     range_end: Optional[str] = Field(None, description="随机范围结束时间")
 
-    @validator("execution_mode", pre=True, always=True)
+    @field_validator("execution_mode", mode="before")
     def validate_execution_mode(cls, value):
         if value in ("", None):
             return None
@@ -178,10 +177,10 @@ class SignTaskUpdate(BaseModel):
             raise ValueError("执行模式必须为 fixed 或 range")
         return mode
 
-    @validator(*_TASK_OPTIONAL_NUMERIC_CONFIG_FIELDS, pre=True, always=True)
-    def reject_bool_task_numbers(cls, value, field):
+    @field_validator(*_TASK_OPTIONAL_NUMERIC_CONFIG_FIELDS, mode="before")
+    def reject_bool_task_numbers(cls, value, info):
         if isinstance(value, bool):
-            raise ValueError(f"{field.name} 必须为数字")
+            raise ValueError(f"{info.field_name} 必须为数字")
         return value
 
 
@@ -210,8 +209,7 @@ class PublicRunSummarySection(BaseModel):
     compatible.
     """
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class PublicRunSummaryRetry(PublicRunSummarySection):
@@ -672,8 +670,7 @@ class PublicRunSummary(BaseModel):
     error_type: Optional[str] = None
     error_timeout_scope: Optional[str] = None
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class SignTaskOut(BaseModel):
@@ -798,6 +795,8 @@ class SchedulerStatusOut(BaseModel):
     running: bool
     total_jobs: int
     sign_job_count: int
+    sync_failures: int = 0
+    pending_history: int = 0
     sign_tasks: List[SchedulerSignTaskStatus] = Field(default_factory=list)
 
 
@@ -812,8 +811,7 @@ class EventEngineDiagnosticRunOut(BaseModel):
     run_summary: Dict[str, Any] = Field(default_factory=dict)
     diagnostics: TaskHistoryDiagnostics = Field(default_factory=TaskHistoryDiagnostics)
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class EventEngineDiagnosticConfigCheckOut(BaseModel):
@@ -822,8 +820,7 @@ class EventEngineDiagnosticConfigCheckOut(BaseModel):
     status: str = "unknown"
     detail: str = ""
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class EventEngineDiagnosticTaskOut(BaseModel):
@@ -840,8 +837,7 @@ class EventEngineDiagnosticTaskOut(BaseModel):
     latest_summary: str = ""
     runs: List[EventEngineDiagnosticRunOut] = Field(default_factory=list)
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class EventEngineDiagnosticTargetOut(BaseModel):
@@ -851,8 +847,7 @@ class EventEngineDiagnosticTargetOut(BaseModel):
     summary: str = ""
     tasks: List[EventEngineDiagnosticTaskOut] = Field(default_factory=list)
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class EventEngineDiagnosticReportOut(BaseModel):
@@ -864,8 +859,7 @@ class EventEngineDiagnosticReportOut(BaseModel):
     source: Dict[str, Any] = Field(default_factory=dict)
     hint: Optional[str] = None
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 # API 路由
@@ -964,7 +958,7 @@ async def create_sign_task(
     """创建新的签到任务"""
     try:
         account_name = _valid_account_name(payload.account_name)
-        chats_dict = [chat.dict(exclude_none=True) for chat in payload.chats]
+        chats_dict = [chat.model_dump(exclude_none=True) for chat in payload.chats]
 
         return await service.create_task_and_sync(
             task_name=payload.name,
@@ -1013,7 +1007,7 @@ async def update_sign_task(
     try:
         account_name = _valid_optional_account_name(account_name)
         return await service.update_task_and_sync(
-            task_name=task_name, account_name=account_name, **payload.dict(exclude_none=True)
+            task_name=task_name, account_name=account_name, **payload.model_dump(exclude_none=True)
         )
     except TaskConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1075,6 +1069,8 @@ def get_sign_task_status(
     account_name = _valid_account_name(account_name)
     if not service.task_exists(task_name, account_name):
         raise HTTPException(status_code=404, detail="任务不存在")
+    if service.history_pending(account_name, task_name):
+        return {"running": False, "history_pending": True}
     return {"running": service.is_task_running(task_name, account_name=account_name)}
 
 

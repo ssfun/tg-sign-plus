@@ -5,7 +5,7 @@ from tg_signer.event_runner import SignEventRunner
 
 
 def make_runner(actions: list[dict]) -> SignEventRunner:
-    chat = SignChatV3.parse_obj({"chat_id": 8321810754, "actions": actions})
+    chat = SignChatV3.model_validate({"chat_id": 8321810754, "actions": actions})
     return SignEventRunner(
         chat=chat,
         app=None,

@@ -7,6 +7,7 @@ Requires the project's runtime dependencies. Never touches configured real data.
 from __future__ import annotations
 
 import argparse
+import atexit
 import asyncio
 from collections import Counter
 from datetime import datetime, timedelta
@@ -27,6 +28,7 @@ parser.add_argument("--serve", type=int)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 data = tempfile.TemporaryDirectory(prefix="tg-efficiency-e2e-")
+atexit.register(data.cleanup)
 os.environ.update(
     APP_DATA_DIR=data.name,
     APP_DATABASE_URL=f"sqlite:///{data.name}/test.sqlite",
@@ -44,6 +46,7 @@ import backend.models
 from backend.main import app
 from backend.core.database import get_engine, get_session_local, init_engine
 from backend.core.schema_migrator import upgrade_schema
+from backend.utils.timezone import utcnow_naive
 from backend.core.auth import create_access_token
 from backend.core.security import hash_password
 from backend.models.user import User
@@ -140,6 +143,7 @@ class FakeTelegram:
 
 init_engine()
 engine = get_engine()
+atexit.register(engine.dispose)
 upgrade_schema(engine)
 with get_session_local()() as db:
     db.add(User(username="efficiency", password_hash=hash_password("Efficiency123!")))
@@ -147,7 +151,7 @@ with get_session_local()() as db:
 config_repo = get_sign_task_config_repo()
 history_repo = get_sign_task_history_repo()
 service = get_sign_task_service()
-now = datetime.utcnow()
+now = utcnow_naive()
 flow_items = [
     {
         "ts": now.isoformat(),
@@ -386,15 +390,20 @@ def run_http(client):
     transport["needs_password"] = False
     for delay in (0, 2):
         transport["connect_delay"] = delay
+        probe_start = time.time()
         response = post(
             "/api/accounts/status/check",
             {"account_names": ["alpha"], "timeout_seconds": 1},
         )
         assert response.status_code == 200, response.text
+        checked = response.json()["results"][0]["checked_at"]
+        assert checked.endswith("Z")
+        assert probe_start <= datetime.fromisoformat(checked).timestamp() <= time.time()
         assert not transport["clients"][-1].is_connected
         assert not get_account_lock("alpha").locked()
     transport["connect_delay"] = 0
     receipts["telegram"] = {
+        "checked_at_utc": True,
         "clients_created": len(transport["clients"]),
         "still_connected": sum(c.is_connected for c in transport["clients"]),
         "phone_sessions": len(telegram._login_sessions),
@@ -507,15 +516,22 @@ async def concurrent_http(cookies):
         assert qr.status_code == 200, qr.text
         login_id = qr.json()["login_id"]
         session = telegram._qr_login_sessions[login_id]
+        expires = qr.json()["expires_at"]
+        assert expires.endswith("Z")
+        assert datetime.fromisoformat(expires).timestamp() == session["expires_ts"]
         session["scan_seen"] = True
         session["status"] = "scanned_wait_confirm"
         transport["qr_delay"] = 0.2
-        await asyncio.gather(
+        polls = await asyncio.gather(
             *(
                 client.get("/api/accounts/qr/status", params={"login_id": login_id})
                 for _ in range(3)
             )
         )
+        assert all(p.status_code == 200 for p in polls)
+        expirations = [p.json()["expires_at"] for p in polls]
+        assert all(value.endswith("Z") for value in expirations)
+        assert session["expires_ts"] in [datetime.fromisoformat(value).timestamp() for value in expirations]
         assert transport["qr_max_active"] == 1
         await client.post("/api/accounts/qr/cancel", json={"login_id": login_id})
         assert not session["client"].is_connected
@@ -525,6 +541,7 @@ async def concurrent_http(cookies):
         "cancelled_connect_released": True,
         "probe_lock_budget": True,
         "max_qr_rpcs": transport["qr_max_active"],
+        "qr_utc_expiry": True,
     }
 
 
@@ -595,7 +612,7 @@ async def cancel_rescue():
         sends.append(args)
         return SimpleNamespace(id=1, date=None)
 
-    chat = SignChatV3.parse_obj({
+    chat = SignChatV3.model_validate({
         "chat_id": 123, "event_history_limit": 1, "event_history_rescue_interval": .2,
         "actions": [{"action": 1, "text": "/sign"}, {"action": 9, "keywords": ["done"]}],
     })
@@ -697,7 +714,7 @@ async def ai_lifecycle():
     }
 
 
-with patch("pyrogram.Client", FakeTelegram):
+with patch("tg_signer.telegram_client.TelegramClient", FakeTelegram):
     if args.serve:
         import uvicorn
         from fastapi import Depends, Request

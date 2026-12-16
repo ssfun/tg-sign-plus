@@ -13,16 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ['3.10', '3.12']
+        python: ['3.12', '3.13']
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
-      - run: python -m pip install -e . pytest pytest-asyncio ruff
-      - run: ruff check --select E9,F821,F822,F823 backend tg_signer tg_signer_contracts tests
-      - run: python -m pytest -q
+      - run: python -m pip install uv==0.13.16
+      - run: |
+          uv sync --locked --python "${{ matrix.python }}"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - run: ruff check --select E9,F821,F822,F823,DTZ003,DTZ004 backend tg_signer tg_signer_contracts tests
+      - run: python -m pytest -q -W error:datetime.datetime.utc:DeprecationWarning -W error::pyotp.InsecureSecretWarning
+      - name: Runtime upgrade and recovery E2E
+        run: python tests/e2e/runtime_upgrade.py --output /tmp/resource-e2e
       - name: Resource efficiency HTTP E2E
         run: python tests/e2e/resource_efficiency.py --output /tmp/resource-e2e
       - name: Resource convergence HTTP and WebSocket E2E
@@ -34,6 +38,34 @@ jobs:
         with:
           name: resource-e2e-python-${{ matrix.python }}
           path: /tmp/resource-e2e
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: efficiency_e2e
+          POSTGRES_PASSWORD: isolated-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d efficiency_e2e"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install uv==0.13.16
+      - name: PostgreSQL migration and resource E2E
+        env:
+          E2E_POSTGRES_URL: postgresql://postgres:isolated-test@127.0.0.1:5432/efficiency_e2e
+        run: uv run --locked --python 3.13 tests/e2e/postgres_resource_efficiency.py --output /tmp/postgres-e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: postgres-e2e
+          path: /tmp/postgres-e2e
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -41,12 +73,20 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '26'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: npm ci --no-audit
+      - name: Verify the panel API contract
+        run: |
+          python -m pip install uv==0.13.16
+          uv sync --project .. --locked --no-dev --python 3.13
+          PYTHON=../.venv/bin/python npm run api:check
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
