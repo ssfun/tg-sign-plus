@@ -44,9 +44,10 @@ from backend.core.config import Settings
 from backend.core.database import get_engine, get_session_local
 from backend.core.schema_migrator import upgrade_schema
 from backend.models import SignTaskConfig, SignTaskRun, User
+from backend.services.sign_task_executor import get_backend_user_signer_class
 from backend.services.sign_tasks import get_sign_task_service
 from backend.utils.account_locks import get_account_lock
-from tg_signer.core import Client, SignConfigV3
+from tg_signer.core import Client, SignConfigV3, UserSigner
 from tg_signer.event_runner import EventRunStatus, SignEventRunner
 
 assert (connect, invoke, handle) == (
@@ -66,7 +67,29 @@ assert (
 )
 
 
+def make_signer(cls, account, **kwargs):
+    return cls(
+        account=account, session_dir=data.name, workdir=data.name,
+        api_id=123, api_hash="test", in_memory=True, **kwargs,
+    )
+
+
+async def check_session(signer, expected_loop=None):
+    if expected_loop is not None:
+        assert asyncio.get_running_loop() is expected_loop
+    assert isinstance(signer.app, pyrogram.Client)
+    await signer.app.storage.open()
+    try:
+        assert signer.app.storage.in_memory
+    finally:
+        await signer.app.storage.close()
+
+
 async def storage_check():
+    for disabled in (True, False):
+        signer = make_signer(get_backend_user_signer_class(), f"backend-{disabled}", no_updates=disabled)
+        assert signer.app.no_updates is disabled
+        await check_session(signer, asyncio.get_running_loop())
     client = Client("local", workdir=Path(data.name), api_id=123, api_hash="test")
     await client.storage.open()
     try:
@@ -74,6 +97,14 @@ async def storage_check():
     finally:
         await client.storage.close()
 
+
+sync_signer = make_signer(UserSigner, "sync")
+sync_signer.app_run(check_session(sync_signer))
+with asyncio.Runner() as runner:
+    loop = runner.get_loop()
+    external = make_signer(UserSigner, "external", loop=loop)
+    external.app_run(check_session(external, loop))
+    assert not loop.is_closed()
 
 engine = get_engine()
 assert upgrade_schema(engine) == 6
@@ -355,6 +386,7 @@ result = dict(
     recovered_once=True,
     shutdown_drained=True,
     sqlite_timeout_ms=30000,
+    signer_startup=["sync", "external_loop", "backend_updates", "backend_no_updates"],
 )
 (args.output / "runtime-upgrade.json").write_text(json.dumps(result, indent=2) + "\n")
 print(json.dumps(result))

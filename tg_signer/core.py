@@ -118,7 +118,6 @@ class BaseUserWorker(Generic[ConfigT]):
             "in_memory": in_memory,
             "api_id": api_id,
             "api_hash": api_hash,
-            "loop": loop,
             "sleep_threshold": _read_int_env("TG_SLEEP_THRESHOLD", 120, minimum=0),
             "workers": _read_int_env("TG_WORKERS", 16, minimum=1),
         }
@@ -130,7 +129,7 @@ class BaseUserWorker(Generic[ConfigT]):
             proxy,
             **client_kwargs,
         )
-        self.loop = self.app.loop
+        self.loop = loop
         self.user: Optional[User] = None
         self._config = None
         self._ai_tools: Optional[AITools] = None
@@ -142,8 +141,10 @@ class BaseUserWorker(Generic[ConfigT]):
 
     def app_run(self, coroutine=None):
         if coroutine is not None:
-            run = self.loop.run_until_complete
-            run(coroutine)
+            if self.loop is None:
+                asyncio.run(coroutine)
+            else:
+                self.loop.run_until_complete(coroutine)
         else:
             self.app.run()
 
